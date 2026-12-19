@@ -4,7 +4,7 @@ version: '3'
 dotenv: ['.env']
 
 vars:
-  APP: xiao-starter
+  APP: charlie-paw-patrol-shield
   PYTHON: '{{if eq OS "windows"}}python{{else}}python3{{end}}'
   BOARD: '{{.BOARD | default "esp32c6"}}'
   PORT: '{{.PORT | default ""}}'
@@ -23,8 +23,8 @@ tasks:
   board:
     internal: true
     preconditions:
-      - sh: '[ "{{.BOARD}}" = esp32c5 ] || [ "{{.BOARD}}" = esp32c6 ]'
-        msg: "Unsupported BOARD '{{.BOARD}}'; choose esp32c5 or esp32c6"
+      - sh: '[ "{{.BOARD}}" = esp32c6 ]'
+        msg: "Unsupported BOARD '{{.BOARD}}'; the shield firmware targets esp32c6"
 
   init:
     desc: Rename a project created from this template (optional NAME, default is the folder name) and save BOARD/PORT to .env
@@ -38,7 +38,7 @@ tasks:
       - cargo install espflash --locked
 
   build:
-    desc: Build firmware (BOARD=esp32c5 or esp32c6)
+    desc: Build firmware (Wi-Fi settings come from .env)
     deps: [board]
     cmds:
       - cargo build {{.CARGO_ARGS}}
@@ -68,11 +68,10 @@ tasks:
       - '{{.PYTHON}} -m unittest discover -s tests'
 
   check:
-    desc: Check formatting and run clippy for both boards
+    desc: Check formatting and run clippy
     cmds:
       - cargo fmt --check
-      - for: [esp32c5, esp32c6]
-        cmd: cargo clippy --release --features {{.ITEM}} --target-dir target/{{.ITEM}} -- -D warnings
+      - cargo clippy {{.CARGO_ARGS}} -- -D warnings
 
   clean:
     desc: Clean the selected board's build outputs

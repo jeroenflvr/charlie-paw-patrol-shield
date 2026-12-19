@@ -1,36 +1,88 @@
-# XIAO ESP32-C5 / ESP32-C6 Rust starter
+# charlie-paw-patrol-shield
 
-Bare-metal (`no_std`) Rust firmware using [esp-hal](https://github.com/esp-rs/esp-hal)
-1.3, the stable release when this starter was created. It blinks the onboard
-user LED every half second: GPIO27 on the XIAO ESP32-C5 and GPIO15 on the
-XIAO ESP32-C6. Both LEDs are active-low. There is no ESP-IDF, RTOS, allocator
-or network stack in the application; the ESP-IDF second-stage bootloader is
-flashed by espflash.
+Firmware for a Paw Patrol sheriff's shield badge: a XIAO ESP32-C6 drives two
+WS2813 strips of 6 LEDs that run down the left and right sides of the shield.
+The shield joins your Wi-Fi and serves a control page where each side gets its
+own pattern, color, brightness, speed and density. The control page is in
+Dutch (Flemish); the code and documentation are in English. It is bare-metal
+(`no_std`) Rust using [esp-hal](https://github.com/esp-rs/esp-hal) 1.3,
+[esp-radio](https://crates.io/crates/esp-radio) and Embassy; there is no
+ESP-IDF in the application.
 
-This is the Rust counterpart of the C++/ESP-IDF
-[xiao-esp32-starter](https://github.com/jeroenflvr/xiao-esp32-starter) template.
+## Hardware
 
-<!-- template:start -->
-## Create your project from this template
+| Strip | XIAO pad | GPIO |
+|-------|----------|------|
+| Left  | D2       | GPIO2  |
+| Right | D3       | GPIO21 |
 
-This repository is a GitHub template. Click **Use this template** >
-**Create a new repository** on GitHub, or run
-`gh repo create my-project --template jeroenflvr/xiao-esp32-rust-starter --clone`.
-Then, in the new repository:
+Both strips are fed at the top of the shield: LED 0 is at the top, LED 5 at
+the bottom. The strips run directly off the LiPo; the default current limit
+is 1000 mA and can be changed on the page (12 LEDs at full white draw roughly
+600-700 mA).
+
+## Configuration
+
+Settings are read from `.env` when building (variables in the environment take
+precedence) and baked into the firmware:
+
+| Variable        | Default           | Meaning |
+|-----------------|-------------------|---------|
+| `WIFI_SSID`     | (none)            | Your Wi-Fi network |
+| `WIFI_PASSWORD` | (none)            | Its password (empty for an open network) |
+| `AP_SSID`       | `PawPatrolShield` | Name of the fallback access point |
+| `AP_PASSWORD`   | (open)            | Its password, at least 8 characters |
+| `HOSTNAME`      | `shield`          | The page is at `http://<HOSTNAME>.local/` |
+
+Rebuild and flash after changing them.
+
+## Using it
+
+After `task flash:monitor` the serial log shows the page address, for example
+`http://192.168.1.42/`; `http://shield.local/` works on most computers and
+phones (mDNS). If the shield cannot reach your Wi-Fi for 30 seconds, it starts
+the access point `PawPatrolShield`; join it and the page opens by itself
+(captive portal) or browse to `http://192.168.4.1/`. While nobody is connected
+to the access point, the shield retries your Wi-Fi every minute and turns the
+access point off once it is connected.
+
+The page controls the master brightness, the current limit and whether both
+sides act as one 12-LED ring (one set of settings, clockwise animations), or
+each side separately. Per side: pattern, color, brightness, speed (1/8× to
+8×) and density (the percentage of LEDs lit, evenly spread). Settings are
+saved to flash a few seconds after the last change and restored at power-up.
+
+Patterns: off, solid, firefighter (red/white strobes and a rotating red
+beacon), police (left red, right blue strobes), down to up, Xmas (red, green
+and gold circling with sparkles), rainbow, breathe, twinkle, comet, fire,
+heartbeat, Paw team (the pups' colors wiping down the shield) and scanner.
+Each pup also has a pattern in their two uniform colors: Chase (blue/yellow
+police strobes), Marshall (red/yellow blaze), Skye (pink jet with a purple
+trail), Rubble (yellow construction lights over blue), Rocky (spinning green
+recycling arrows), Zuma (rising water with an orange buoy), Everest (snow over
+teal and purple), Tracker (jungle with fireflies), Rex (orange dinosaur
+stomps), Liberty (golden scanner over purple) and Ryder (lighthouse sweep over
+orange). Firefighter, police, Xmas, rainbow, fire, Paw team and the pup
+patterns use their own colors; their API names are the lower-case pup names
+(`chase`, `marshall`, ...).
+
+The page uses a small JSON API: `GET /api/state` returns the settings and
+status, `POST /api/state` changes any subset of them, for example:
 
 ```text
-task init
+curl -X POST http://shield.local/api/state \
+  -d '{"link":false,"left":{"pattern":"police"},"right":{"pattern":"fire","speed":160}}'
 ```
 
-`task init` renames the Cargo package and binary (in `Cargo.toml`,
-`Cargo.lock` and `Taskfile.yml`) and the README title to the folder name, with
-characters other than letters, digits, `_` and `-` replaced by `_`. Pass a
-name explicitly with `task init NAME=my_project`. It also removes this
-section. The rename happens only once: it refuses a new `NAME` once the
-package is no longer called `xiao-starter`. Review and commit the changes,
-then continue with the prerequisites below.
+Top-level fields are `brightness` (0-255), `power_limit_ma` (0-3000, 0 is no
+limit), `link` and `left`/`right` with `pattern`, `brightness`, `r`, `g`, `b`,
+`speed` (0-255, 128 is normal) and `density` (1-100).
 
-<!-- template:end -->
+The code: `src/patterns.rs` renders the patterns, `src/leds.rs` drives the
+strips with the RMT peripheral, `src/http.rs` and `src/index.html` are the web
+server and page, `src/dns.rs` answers mDNS and captive-portal DNS, and
+`src/storage.rs` keeps the settings in the NVS partition.
+
 ## Prerequisites
 
 Install [Task](https://taskfile.dev/installation/), Python 3.10 or newer
@@ -66,19 +118,17 @@ both chips) to that toolchain and installs
 [espflash](https://github.com/esp-rs/espflash). No Espressif compiler fork or
 ESP-IDF download is needed.
 
-The default board is ESP32-C6. Select the ESP32-C5 and, if necessary, a port:
+The firmware targets the XIAO ESP32-C6. Select a port if necessary:
 
 ```text
-task build BOARD=esp32c5
-task flash:monitor BOARD=esp32c5 PORT=COM3
-task flash:monitor BOARD=esp32c6 PORT=/dev/ttyACM0
+task flash:monitor PORT=/dev/ttyACM0
 ```
 
-Port autodetection is used if `PORT` is omitted. To avoid passing `BOARD`
-and `PORT` every time, save them as this checkout's defaults:
+Port autodetection is used if `PORT` is omitted. To avoid passing `PORT`
+every time, save it as this checkout's default:
 
 ```text
-task init BOARD=esp32c5 PORT=/dev/cu.usbmodem1101
+task init PORT=/dev/ttyACM0
 ```
 
 They are stored in `.env`, which git ignores; rerun `task init` to change
@@ -88,30 +138,18 @@ pressing RESET, release BOOT, then retry. Exit the monitor with Ctrl+C.
 
 `task --list` shows all commands. `task test` checks the init script.
 `task check` runs `cargo fmt --check` and
-clippy for both boards; `task clean` cleans the selected board's build.
-Builds are isolated under `target/esp32c5` and `target/esp32c6`.
-
-The board is selected with a Cargo feature (`esp32c5` or `esp32c6`); exactly
-one must be enabled. To use Cargo directly:
+clippy; `task clean` cleans the build under `target/esp32c6`. To use Cargo
+directly:
 
 ```text
 cargo build --release --features esp32c6 --target-dir target/esp32c6
 ```
 
 Firmware is built with the `release` profile (`opt-level = "s"`, fat LTO).
-espflash reads the flash size from the chip (8 MB on the C5, 4 MB on the C6).
-This is a starting point, not a performance benchmark; measure and tune for
-your application. Edit `src/main.rs` and `Cargo.toml` to add code and
-dependencies; chip-specific crate features belong in the `[features]` table.
-Many esp-hal drivers (for example `delay`, Wi-Fi via `esp-radio`, async via
-`esp-rtos`/Embassy) require esp-hal's `unstable` feature. See the
-[esp-hal examples](https://github.com/esp-rs/esp-hal/tree/main/examples) and
-the [Rust on ESP book](https://docs.espressif.com/projects/rust/book/).
-
-The C6 has an antenna switch that applications using Wi-Fi must configure:
-GPIO3 low enables it; GPIO14 selects the onboard antenna when low or the
-external antenna when high. Consult the board documentation for your hardware
-before enabling the radio.
-
-Board references: [C5](https://wiki.seeedstudio.com/xiao_esp32c5_getting_started/)
-and [C6](https://wiki.seeedstudio.com/xiao_esp32c6_getting_started/).
+espflash reads the flash size from the chip (4 MB on the C6). The firmware
+enables the C6's RF switch (GPIO3 low) and selects the external U.FL antenna
+(GPIO14 high), so an antenna must be connected; to use the onboard antenna
+instead, set GPIO14 low in `src/main.rs`. See the
+[esp-hal examples](https://github.com/esp-rs/esp-hal/tree/main/examples), the
+[Rust on ESP book](https://docs.espressif.com/projects/rust/book/) and the
+[board reference](https://wiki.seeedstudio.com/xiao_esp32c6_getting_started/).

@@ -1,7 +1,63 @@
+use std::collections::HashMap;
+
+/// Settings read from `.env` (or the environment, which takes precedence) and baked into the firmware.
+const SETTINGS: &[(&str, &str)] = &[
+    ("WIFI_SSID", ""),
+    ("WIFI_PASSWORD", ""),
+    ("AP_SSID", "PawPatrolShield"),
+    ("AP_PASSWORD", ""),
+    ("HOSTNAME", "shield"),
+];
+
 fn main() {
     linker_be_nice();
+    embed_settings();
     // make sure linkall.x is the last linker script (otherwise might cause problems with flip-link)
     println!("cargo:rustc-link-arg=-Tlinkall.x");
+}
+
+fn embed_settings() {
+    println!("cargo:rerun-if-changed=.env");
+    let dotenv = read_dotenv(".env");
+    for (key, default) in SETTINGS {
+        println!("cargo:rerun-if-env-changed={key}");
+        let value = std::env::var(key)
+            .ok()
+            .or_else(|| dotenv.get(*key).cloned())
+            .unwrap_or_else(|| default.to_string());
+        if *key == "WIFI_SSID" && value.is_empty() {
+            println!(
+                "cargo:warning=WIFI_SSID is not set in .env; the shield will only start its own access point"
+            );
+        }
+        if *key == "AP_PASSWORD" && !value.is_empty() && value.len() < 8 {
+            panic!("AP_PASSWORD must be at least 8 characters (or empty for an open access point)");
+        }
+        println!("cargo:rustc-env={key}={value}");
+    }
+}
+
+fn read_dotenv(path: &str) -> HashMap<String, String> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return HashMap::new();
+    };
+    text.lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            if line.starts_with('#') {
+                return None;
+            }
+            let line = line.strip_prefix("export ").unwrap_or(line);
+            let (key, value) = line.split_once('=')?;
+            let value = value.trim();
+            let value = value
+                .strip_prefix('"')
+                .and_then(|v| v.strip_suffix('"'))
+                .or_else(|| value.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
+                .unwrap_or(value);
+            Some((key.trim().to_string(), value.to_string()))
+        })
+        .collect()
 }
 
 fn linker_be_nice() {

@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="nl-BE">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Paw Patrol-schild</title>
+<style>
+  :root {
+    --bg: #0d1b3d; --card: #15295a; --line: #2a4180; --text: #f2f5ff; --muted: #9fb0db;
+    --accent: #e8262d; --gold: #ffc93c; --blue: #1e6bff;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background: radial-gradient(circle at top, #1a3478, var(--bg) 60%); color: var(--text);
+    min-height: 100vh;
+  }
+  main { max-width: 720px; margin: 0 auto; padding: 16px; }
+  header { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+  header svg { flex: none; }
+  h1 { font-size: 1.4rem; margin: 0; letter-spacing: .5px; }
+  h1 small { display: block; font-size: .8rem; color: var(--muted); font-weight: 400; }
+  .status { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+  .pill {
+    background: rgba(255, 255, 255, .08); border: 1px solid var(--line); border-radius: 999px;
+    padding: 4px 10px; font-size: .8rem; color: var(--muted);
+  }
+  .pill b { color: var(--text); font-weight: 600; }
+  .pill.bad b { color: #ff8a8a; }
+  .card {
+    background: var(--card); border: 1px solid var(--line); border-radius: 16px;
+    padding: 14px 16px; margin-bottom: 14px; box-shadow: 0 6px 20px rgba(0, 0, 0, .25);
+  }
+  .card h2 {
+    margin: 0 0 10px; font-size: 1.05rem; display: flex; align-items: center; gap: 8px;
+  }
+  .card h2 .tools { margin-left: auto; }
+  .row { display: grid; grid-template-columns: 92px 1fr 68px; align-items: center; gap: 10px; margin: 8px 0; }
+  .row label { color: var(--muted); font-size: .9rem; }
+  .row output { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; font-size: .9rem; }
+  input[type=range] { width: 100%; accent-color: var(--gold); }
+  .patterns { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; margin-bottom: 8px; }
+  button {
+    font: inherit; color: var(--text); background: rgba(255, 255, 255, .06);
+    border: 1px solid var(--line); border-radius: 12px; padding: 8px 6px; cursor: pointer;
+  }
+  button:hover { border-color: var(--muted); }
+  .patterns button { display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: .78rem; }
+  .patterns button span { font-size: 1.3rem; line-height: 1.2; }
+  .pups button { background: var(--pup); }
+  .card h3 { margin: 12px 0 8px; font-size: .95rem; color: var(--muted); font-weight: 600; }
+  .patterns button.on { background: var(--accent); border-color: var(--gold); box-shadow: 0 0 0 2px rgba(255, 201, 60, .35); }
+  .colors { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .colors.dim { opacity: .45; }
+  .swatch { width: 30px; height: 30px; border-radius: 50%; padding: 0; border: 2px solid rgba(255, 255, 255, .3); }
+  input[type=color] { width: 44px; height: 34px; border: none; background: none; padding: 0; cursor: pointer; }
+  .hint { color: var(--muted); font-size: .78rem; }
+  .switch { display: flex; align-items: center; gap: 10px; margin: 8px 0; cursor: pointer; }
+  .switch input { width: 20px; height: 20px; accent-color: var(--gold); }
+  .small { font-size: .78rem; padding: 4px 10px; }
+  footer { text-align: center; color: var(--muted); font-size: .75rem; margin: 18px 0 8px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <svg width="54" height="62" viewBox="0 0 54 62" aria-hidden="true">
+      <path d="M27 2 L50 10 V30 C50 45 39 55 27 60 C15 55 4 45 4 30 V10 Z" fill="#1e6bff" stroke="#ffc93c" stroke-width="3"/>
+      <g fill="#ffc93c">
+        <ellipse cx="27" cy="36" rx="8" ry="7"/>
+        <circle cx="17" cy="26" r="3.6"/><circle cx="23" cy="20" r="3.6"/>
+        <circle cx="31" cy="20" r="3.6"/><circle cx="37" cy="26" r="3.6"/>
+      </g>
+    </svg>
+    <h1>Het Paw Patrol-schild van Charlie<small>Geen klus is te groot, geen pup is te klein!</small></h1>
+  </header>
+
+  <div class="status" id="status"><span class="pill">Verbinden…</span></div>
+
+  <section class="card">
+    <h2>🛡️ Schild</h2>
+    <div class="row">
+      <label for="master">Helderheid</label>
+      <input type="range" id="master" min="0" max="255">
+      <output id="masterOut"></output>
+    </div>
+    <div class="row">
+      <label for="power">Stroomlimiet</label>
+      <input type="range" id="power" min="0" max="3000" step="50">
+      <output id="powerOut"></output>
+    </div>
+    <label class="switch"><input type="checkbox" id="link"> Beide kanten als één ring</label>
+  </section>
+
+  <div id="strips"></div>
+
+  <footer>Paw Patrol-schild · <span id="host"></span></footer>
+</main>
+
+<template id="stripTemplate">
+  <section class="card">
+    <h2><span class="title"></span><span class="tools"></span></h2>
+    <div class="patterns"></div>
+    <div class="colors">
+      <input type="color" class="color" title="Kies een kleur">
+    </div>
+    <p class="hint colorHint"></p>
+    <h3>🐶 Pups</h3>
+    <div class="patterns pups"></div>
+    <div class="row">
+      <label>Helderheid</label>
+      <input type="range" class="brightness" min="0" max="255">
+      <output></output>
+    </div>
+    <div class="row">
+      <label>Snelheid</label>
+      <input type="range" class="speed" min="0" max="255">
+      <output></output>
+    </div>
+    <div class="row">
+      <label>Dichtheid</label>
+      <input type="range" class="density" min="1" max="100">
+      <output></output>
+    </div>
+  </section>
+</template>
+
+<script>
+const PATTERNS = {
+  off: ["⚫", "Uit"],
+  solid: ["🟦", "Effen"],
+  firefighter: ["🚒", "Brandweer"],
+  police: ["🚓", "Politie"],
+  down_to_up: ["⬆️", "Van onder naar boven"],
+  xmas: ["🎄", "Kerstmis"],
+  rainbow: ["🌈", "Regenboog"],
+  breathe: ["😮‍💨", "Ademen"],
+  twinkle: ["✨", "Twinkelen"],
+  comet: ["☄️", "Komeet"],
+  fire: ["🔥", "Vuur"],
+  heartbeat: ["💓", "Hartslag"],
+  paw_team: ["🐾", "Paw-team"],
+  larson: ["👀", "Scanner"],
+};
+// One pattern per pup, in their two uniform colors.
+const PUPS = {
+  chase: ["🚓", "Chase", "#0033ff", "#ffbf00"],
+  marshall: ["🚒", "Marshall", "#ff0500", "#ff9900"],
+  skye: ["🚁", "Skye", "#ff2673", "#8000ff"],
+  rubble: ["🚧", "Rubble", "#ffbf00", "#0059ff"],
+  rocky: ["♻️", "Rocky", "#1acc00", "#ff5900"],
+  zuma: ["🌊", "Zuma", "#ff4d00", "#0073ff"],
+  everest: ["❄️", "Everest", "#00cc99", "#8c00ff"],
+  tracker: ["🌴", "Tracker", "#40b300", "#ff8c26"],
+  rex: ["🦖", "Rex", "#00e64d", "#ff6600"],
+  liberty: ["🏙️", "Liberty", "#9900ff", "#ffb300"],
+  ryder: ["🐾", "Ryder", "#ff5900", "#ffffff"],
+};
+// Patterns with their own colors.
+const OWN_COLORS = new Set(["off", "firefighter", "police", "xmas", "rainbow", "fire", "paw_team", ...Object.keys(PUPS)]);
+const SWATCHES = [
+  ["Chase", "#0040ff"], ["Marshall", "#ff1000"], ["Skye", "#ff3390"], ["Rubble", "#ffa500"],
+  ["Rocky", "#20cc00"], ["Zuma", "#ff5000"], ["Everest", "#8a2be2"], ["Wit", "#ffffff"],
+];
+
+let state = null;
+let pending = {};
+let sendTimer = null;
+let lastInput = 0;
+
+const $ = (id) => document.getElementById(id);
+const hex = (s) => "#" + [s.r, s.g, s.b].map((v) => v.toString(16).padStart(2, "0")).join("");
+const speedText = (v) => {
+  const x = Math.pow(2, (v - 128) * 3 / 128);
+  return (x >= 10 ? x.toFixed(0) : x.toFixed(x < 1 ? 2 : 1)) + "×";
+};
+
+function merge(target, patch) {
+  for (const [k, v] of Object.entries(patch)) {
+    if (v && typeof v === "object") target[k] = merge(target[k] || {}, v);
+    else target[k] = v;
+  }
+  return target;
+}
+
+function change(patch) {
+  lastInput = Date.now();
+  merge(state, patch);
+  merge(pending, patch);
+  if (!sendTimer) sendTimer = setTimeout(send, 120);
+}
+
+async function send() {
+  const body = JSON.stringify(pending);
+  pending = {};
+  try {
+    const r = await fetch("/api/state", { method: "POST", headers: { "Content-Type": "application/json" }, body });
+    if (r.ok) updateStatus(await r.json());
+  } catch (e) {
+    console.warn(e);
+  }
+  sendTimer = null;
+  if (Object.keys(pending).length) sendTimer = setTimeout(send, 120);
+}
+
+function bindRange(input, out, value, fmt, onChange) {
+  input.value = value;
+  out.textContent = fmt(+input.value);
+  input.oninput = () => {
+    out.textContent = fmt(+input.value);
+    onChange(+input.value);
+  };
+}
+
+function render() {
+  bindRange($("master"), $("masterOut"), state.brightness, (v) => Math.round(v / 2.55) + "%", (v) => change({ brightness: v }));
+  bindRange($("power"), $("powerOut"), state.power_limit_ma, (v) => (v ? v + " mA" : "uit"), (v) => change({ power_limit_ma: v }));
+  $("link").checked = state.link;
+  $("link").onchange = () => {
+    change({ link: $("link").checked });
+    render();
+  };
+
+  const strips = $("strips");
+  strips.innerHTML = "";
+  const sides = state.link ? [["left", "💫 Hele schild"]] : [["left", "⬅️ Linkerkant"], ["right", "➡️ Rechterkant"]];
+  for (const [key, title] of sides) strips.appendChild(stripCard(key, title));
+  $("host").textContent = state.hostname + ".local";
+}
+
+function stripCard(key, title) {
+  const s = state[key];
+  const node = $("stripTemplate").content.firstElementChild.cloneNode(true);
+  node.querySelector(".title").textContent = title;
+
+  if (!state.link) {
+    const other = key === "left" ? "right" : "left";
+    const copy = document.createElement("button");
+    copy.className = "small";
+    copy.textContent = key === "left" ? "Kopieer naar rechts ➡️" : "⬅️ Kopieer naar links";
+    copy.onclick = () => {
+      const { pattern, brightness, r, g, b, speed, density } = state[key];
+      change({ [other]: { pattern, brightness, r, g, b, speed, density } });
+      render();
+    };
+    node.querySelector(".tools").appendChild(copy);
+  }
+
+  const grid = node.querySelector(".patterns");
+  const pupGrid = node.querySelector(".pups");
+  const colors = node.querySelector(".colors");
+  const hint = node.querySelector(".colorHint");
+  const updateColorHint = () => {
+    const own = OWN_COLORS.has(state[key].pattern);
+    colors.classList.toggle("dim", own);
+    hint.textContent = own ? "Dit patroon gebruikt zijn eigen kleuren." : "";
+  };
+  for (const name of state.patterns) {
+    const pup = PUPS[name];
+    const [icon, label] = pup || PATTERNS[name] || ["•", name];
+    const b = document.createElement("button");
+    b.innerHTML = `<span>${icon}</span>${label}`;
+    if (pup) b.style.setProperty("--pup", `linear-gradient(135deg, ${pup[2]}55, ${pup[3]}55)`);
+    b.classList.toggle("on", s.pattern === name);
+    b.onclick = () => {
+      change({ [key]: { pattern: name } });
+      node.querySelectorAll(".patterns button").forEach((x) => x.classList.toggle("on", x === b));
+      updateColorHint();
+    };
+    (pup ? pupGrid : grid).appendChild(b);
+  }
+
+  const picker = node.querySelector(".color");
+  picker.value = hex(s);
+  const setColor = (value) => {
+    picker.value = value;
+    const n = parseInt(value.slice(1), 16);
+    change({ [key]: { r: n >> 16, g: (n >> 8) & 255, b: n & 255 } });
+  };
+  picker.oninput = () => setColor(picker.value);
+  for (const [name, value] of SWATCHES) {
+    const b = document.createElement("button");
+    b.className = "swatch";
+    b.title = name;
+    b.style.background = value;
+    b.onclick = () => setColor(value);
+    colors.appendChild(b);
+  }
+  updateColorHint();
+
+  for (const [cls, fmt] of [
+    ["brightness", (v) => Math.round(v / 2.55) + "%"],
+    ["speed", speedText],
+    ["density", (v) => v + "%"],
+  ]) {
+    const input = node.querySelector("." + cls);
+    bindRange(input, input.parentElement.querySelector("output"), s[cls], fmt, (v) => change({ [key]: { [cls]: v } }));
+  }
+  return node;
+}
+
+function pill(label, value, bad) {
+  return `<span class="pill${bad ? " bad" : ""}">${label} <b>${value}</b></span>`;
+}
+
+function updateStatus(s) {
+  const up = s.uptime_s;
+  const uptime = up > 3600 ? Math.floor(up / 3600) + "u " + Math.floor((up % 3600) / 60) + "m" : Math.floor(up / 60) + "m " + (up % 60) + "s";
+  let html = "";
+  if (s.sta) html += pill("Wifi", s.ip) + pill("Signaal", s.rssi + " dBm", s.rssi < -80);
+  if (s.ap) html += pill("Hotspot", "192.168.4.1");
+  html += pill("Leds", "≈" + s.est_ma + " mA") + pill("Actief", uptime);
+  $("status").innerHTML = html;
+}
+
+// The settings part of the state, to detect changes made elsewhere.
+const sig = (s) => JSON.stringify([s.brightness, s.power_limit_ma, s.link, s.left, s.right]);
+
+async function poll() {
+  try {
+    const r = await fetch("/api/state");
+    const s = await r.json();
+    updateStatus(s);
+    // Don't overwrite the controls while someone is using them.
+    const idle = Date.now() - lastInput > 2500 && !sendTimer;
+    if (!state) {
+      state = s;
+      render();
+    } else if (idle) {
+      const changed = sig(s) !== sig(state);
+      state = s;
+      if (changed) render();
+    }
+  } catch (e) {
+    $("status").innerHTML = pill("Schild", "niet bereikbaar", true);
+  }
+  setTimeout(poll, 3000);
+}
+
+poll();
+</script>
+</body>
+</html>
