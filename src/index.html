@@ -89,7 +89,7 @@
       <input type="range" id="power" min="0" max="3000" step="50">
       <output id="powerOut"></output>
     </div>
-    <label class="switch"><input type="checkbox" id="link"> Beide kanten als één ring</label>
+    <label class="switch"><input type="checkbox" id="link"> Alle kanten als één ring</label>
   </section>
 
   <div id="strips"></div>
@@ -158,6 +158,7 @@ const PUPS = {
 };
 // Patterns with their own colors.
 const OWN_COLORS = new Set(["off", "firefighter", "police", "xmas", "rainbow", "fire", "paw_team", ...Object.keys(PUPS)]);
+const ZONES = ["left", "right", "top"];
 const SWATCHES = [
   ["Chase", "#0040ff"], ["Marshall", "#ff1000"], ["Skye", "#ff3390"], ["Rubble", "#ffa500"],
   ["Rocky", "#20cc00"], ["Zuma", "#ff5000"], ["Everest", "#8a2be2"], ["Wit", "#ffffff"],
@@ -223,7 +224,9 @@ function render() {
 
   const strips = $("strips");
   strips.innerHTML = "";
-  const sides = state.link ? [["left", "💫 Hele schild"]] : [["left", "⬅️ Linkerkant"], ["right", "➡️ Rechterkant"]];
+  const sides = state.link
+    ? [["left", "💫 Hele schild"]]
+    : [["top", "⬆️ Bovenkant"], ["left", "⬅️ Linkerkant"], ["right", "➡️ Rechterkant"]];
   for (const [key, title] of sides) strips.appendChild(stripCard(key, title));
   $("host").textContent = state.hostname + ".local";
 }
@@ -234,13 +237,13 @@ function stripCard(key, title) {
   node.querySelector(".title").textContent = title;
 
   if (!state.link) {
-    const other = key === "left" ? "right" : "left";
     const copy = document.createElement("button");
     copy.className = "small";
-    copy.textContent = key === "left" ? "Kopieer naar rechts ➡️" : "⬅️ Kopieer naar links";
+    copy.textContent = "Kopieer naar andere kanten";
     copy.onclick = () => {
       const { pattern, brightness, r, g, b, speed, density } = state[key];
-      change({ [other]: { pattern, brightness, r, g, b, speed, density } });
+      const settings = { pattern, brightness, r, g, b, speed, density };
+      change(Object.fromEntries(ZONES.filter((z) => z !== key).map((z) => [z, { ...settings }])));
       render();
     };
     node.querySelector(".tools").appendChild(copy);
@@ -314,7 +317,7 @@ function updateStatus(s) {
 }
 
 // The settings part of the state, to detect changes made elsewhere.
-const sig = (s) => JSON.stringify([s.brightness, s.power_limit_ma, s.link, s.left, s.right]);
+const sig = (s) => JSON.stringify([s.brightness, s.power_limit_ma, s.link, s.left, s.right, s.top]);
 
 async function poll() {
   try {

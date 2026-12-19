@@ -14,8 +14,8 @@ use embedded_io_async::Write;
 use serde::Deserialize;
 
 use crate::state::{
-    self, AP_ACTIVE, EST_MA, MAX_POWER_LIMIT_MA, Pattern, RSSI, STA_CONNECTED, STA_IP, STRIP_NAMES,
-    Settings, StripSettings,
+    self, AP_ACTIVE, EST_MA, MAX_POWER_LIMIT_MA, Pattern, RSSI, STA_CONNECTED, STA_IP, Settings,
+    StripSettings, ZONE_NAMES, ZONES,
 };
 
 const INDEX_HTML: &str = include_str!("index.html");
@@ -183,6 +183,8 @@ struct Patch<'a> {
     left: Option<StripPatch<'a>>,
     #[serde(borrow)]
     right: Option<StripPatch<'a>>,
+    #[serde(borrow)]
+    top: Option<StripPatch<'a>>,
 }
 
 fn apply_patch(body: &[u8]) -> Result<(), &'static str> {
@@ -195,7 +197,11 @@ fn apply_patch(body: &[u8]) -> Result<(), &'static str> {
             None => Ok(None),
         }
     };
-    let patterns = [pattern(&patch.left)?, pattern(&patch.right)?];
+    let zones = [&patch.left, &patch.right, &patch.top];
+    let mut patterns = [None; ZONES];
+    for (p, zone) in patterns.iter_mut().zip(zones) {
+        *p = pattern(zone)?;
+    }
 
     state::update_settings(|s: &mut Settings| {
         if let Some(v) = patch.brightness {
@@ -207,16 +213,16 @@ fn apply_patch(body: &[u8]) -> Result<(), &'static str> {
         if let Some(v) = patch.link {
             s.link = v;
         }
-        for (i, strip) in [&patch.left, &patch.right].into_iter().enumerate() {
-            if let Some(p) = strip {
-                apply_strip(&mut s.strips[i], p, patterns[i]);
+        for (i, zone) in zones.into_iter().enumerate() {
+            if let Some(p) = zone {
+                apply_zone(&mut s.zones[i], p, patterns[i]);
             }
         }
     });
     Ok(())
 }
 
-fn apply_strip(s: &mut StripSettings, p: &StripPatch, pattern: Option<Pattern>) {
+fn apply_zone(s: &mut StripSettings, p: &StripPatch, pattern: Option<Pattern>) {
     if let Some(pattern) = pattern {
         s.pattern = pattern;
     }
@@ -248,7 +254,7 @@ fn state_json(hostname: &str) -> heapless::String<1536> {
         "{{\"brightness\":{},\"power_limit_ma\":{},\"link\":{}",
         s.brightness, s.power_limit_ma, s.link
     );
-    for (name, strip) in STRIP_NAMES.iter().zip(&s.strips) {
+    for (name, strip) in ZONE_NAMES.iter().zip(&s.zones) {
         let _ = write!(
             out,
             ",\"{name}\":{{\"pattern\":\"{}\",\"brightness\":{},\"r\":{},\"g\":{},\"b\":{},\

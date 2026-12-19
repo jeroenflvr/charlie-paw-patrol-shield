@@ -1,9 +1,9 @@
 # charlie-paw-patrol-shield
 
-Firmware for a Paw Patrol sheriff's shield badge: a XIAO ESP32-C6 drives two
-WS2813 strips of 6 LEDs that run down the left and right sides of the shield.
-The shield joins your Wi-Fi and serves a control page where each side gets its
-own pattern, color, brightness, speed and density. The control page is in
+Firmware for a Paw Patrol sheriff's shield badge: a XIAO ESP32-C6 drives a
+chain of 18 WS2813 LEDs, 6 on each edge of the upside-down triangle shield.
+The shield joins your Wi-Fi and serves a control page where each edge (top,
+left, right) gets its own pattern, color, brightness, speed and density. The control page is in
 Dutch (Flemish); the code and documentation are in English. It is bare-metal
 (`no_std`) Rust using [esp-hal](https://github.com/esp-rs/esp-hal) 1.3,
 [esp-radio](https://crates.io/crates/esp-radio) and Embassy; there is no
@@ -11,15 +11,20 @@ ESP-IDF in the application.
 
 ## Hardware
 
-| Strip | XIAO pad | GPIO |
-|-------|----------|------|
-| Left  | D2       | GPIO2  |
-| Right | D3       | GPIO21 |
+The chain's data input (DI) is on D2 (GPIO2). It is one strip cut into three
+pieces of 6, joined with wires (5V, GND, DO→DI and BO→BI). Seen from the
+front, the chain runs:
 
-Both strips are fed at the top of the shield: LED 0 is at the top, LED 5 at
-the bottom. The strips run directly off the LiPo; the default current limit
-is 1000 mA and can be changed on the page (12 LEDs at full white draw roughly
-600-700 mA).
+| LEDs  | Edge  | Direction |
+|-------|-------|-----------|
+| 0-5   | Top   | left to right |
+| 6-11  | Right | top to the bottom tip |
+| 12-17 | Left  | bottom tip to the top |
+
+If a piece runs the other way, change the `wiring` table in
+`src/patterns.rs`. Both RMT transmit channels' memory drives the one chain.
+The LEDs run directly off the LiPo; the default current limit is 1000 mA and
+can be changed on the page (18 LEDs at full white draw roughly 900 mA-1 A).
 
 ## Configuration
 
@@ -46,14 +51,14 @@ the access point `PawPatrolShield`; join it and the page opens by itself
 to the access point, the shield retries your Wi-Fi every minute and turns the
 access point off once it is connected.
 
-The page controls the master brightness, the current limit and whether both
-sides act as one 12-LED ring (one set of settings, clockwise animations), or
-each side separately. Per side: pattern, color, brightness, speed (1/8× to
+The page controls the master brightness, the current limit and whether all
+edges act as one 18-LED ring (one set of settings, clockwise animations), or
+each edge separately. Per edge: pattern, color, brightness, speed (1/8× to
 8×) and density (the percentage of LEDs lit, evenly spread). Settings are
 saved to flash a few seconds after the last change and restored at power-up.
 
 Patterns: off, solid, firefighter (red/white strobes and a rotating red
-beacon), police (left red, right blue strobes), down to up, Xmas (red, green
+beacon), police (left half red, right half blue strobes), down to up, Xmas (red, green
 and gold circling with sparkles), rainbow, breathe, twinkle, comet, fire,
 heartbeat, Paw team (the pups' colors wiping down the shield) and scanner.
 Each pup also has a pattern in their two uniform colors: Chase (blue/yellow
@@ -71,15 +76,16 @@ status, `POST /api/state` changes any subset of them, for example:
 
 ```text
 curl -X POST http://shield.local/api/state \
-  -d '{"link":false,"left":{"pattern":"police"},"right":{"pattern":"fire","speed":160}}'
+  -d '{"link":false,"top":{"pattern":"chase"},"left":{"pattern":"police"},"right":{"pattern":"fire","speed":160}}'
 ```
 
 Top-level fields are `brightness` (0-255), `power_limit_ma` (0-3000, 0 is no
-limit), `link` and `left`/`right` with `pattern`, `brightness`, `r`, `g`, `b`,
+limit), `link` (when true, the `left` settings drive all edges) and
+`top`/`left`/`right` with `pattern`, `brightness`, `r`, `g`, `b`,
 `speed` (0-255, 128 is normal) and `density` (1-100).
 
 The code: `src/patterns.rs` renders the patterns, `src/leds.rs` drives the
-strips with the RMT peripheral, `src/http.rs` and `src/index.html` are the web
+LEDs with the RMT peripheral, `src/http.rs` and `src/index.html` are the web
 server and page, `src/dns.rs` answers mDNS and captive-portal DNS, and
 `src/storage.rs` keeps the settings in the NVS partition.
 

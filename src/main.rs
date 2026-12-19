@@ -34,7 +34,7 @@ use static_cell::StaticCell;
 
 use crate::leds::Strip;
 use crate::patterns::Frame;
-use crate::state::{AP_ACTIVE, EST_MA, LEFT, RIGHT, RSSI, STA_CONNECTED, STA_IP};
+use crate::state::{AP_ACTIVE, EST_MA, RSSI, STA_CONNECTED, STA_IP};
 use crate::storage::Storage;
 
 #[cfg(not(feature = "esp32c6"))]
@@ -93,21 +93,18 @@ async fn main(spawner: Spawner) -> ! {
         state::SETTINGS.lock(|s| *s.borrow_mut() = saved);
     }
 
-    // LED strips: left on D2 (GPIO2), right on D3 (GPIO21).
+    // The LED chain on D2 (GPIO2). Both TX channels' memory goes to it, so the driver needs to
+    // refill the channel RAM less often.
     let rmt = mk_static!(
         Rmt<'static, esp_hal::Blocking>,
         Rmt::new(peripherals.RMT, RmtConfig::default()).unwrap()
     );
     let tx_config = TxConfig::default().with_tick_rate(Rate::from_mhz(10));
-    let left = rmt
-        .tx_channel(peripherals.RMT_CH0, tx_config)
+    let channel = rmt
+        .tx_channel((peripherals.RMT_CH0, peripherals.RMT_CH1), tx_config)
         .unwrap()
         .with_pin(peripherals.GPIO2);
-    let right = rmt
-        .tx_channel(peripherals.RMT_CH1, tx_config)
-        .unwrap()
-        .with_pin(peripherals.GPIO21);
-    spawner.spawn(led_task(Strip::new(left), Strip::new(right)).unwrap());
+    spawner.spawn(led_task(Strip::new(channel)).unwrap());
     if let Some(storage) = storage {
         spawner.spawn(save_task(storage).unwrap());
     }
@@ -194,15 +191,14 @@ fn access_point_config() -> AccessPointConfig {
 }
 
 #[embassy_executor::task]
-async fn led_task(mut left: Strip, mut right: Strip) {
-    let mut frame: Frame = Default::default();
+async fn led_task(mut strip: Strip) {
+    let mut frame: Frame = [[0; 3]; patterns::LEDS];
     let mut ticker = Ticker::every(FRAME_PERIOD);
     loop {
         let settings = state::settings();
         let ma = patterns::render(&settings, Instant::now().as_millis(), &mut frame);
         EST_MA.store(ma, Ordering::Relaxed);
-        left.write(&frame[LEFT]);
-        right.write(&frame[RIGHT]);
+        strip.write(&frame);
         ticker.next().await;
     }
 }

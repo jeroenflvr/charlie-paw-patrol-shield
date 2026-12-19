@@ -1,4 +1,4 @@
-//! WS2813 strips driven by the RMT peripheral.
+//! The WS2813 LED chain, driven by the RMT peripheral.
 
 use esp_hal::{
     Blocking,
@@ -6,7 +6,7 @@ use esp_hal::{
     rmt::{PulseCode, TxChannel},
 };
 
-use crate::patterns::{LEDS, Rgb};
+use crate::patterns::{Frame, LEDS};
 
 // At a 10 MHz tick rate: 0.4 µs high + 0.8 µs low for a 0, 0.8 µs high + 0.4 µs low for a 1.
 const ZERO: PulseCode = PulseCode::new(Level::High, 4, Level::Low, 8);
@@ -22,7 +22,7 @@ impl Strip {
     }
 
     /// Sends the colors in GRB order. The latch (reset) is the pause until the next frame.
-    pub fn write(&mut self, pixels: &[Rgb; LEDS]) {
+    pub fn write(&mut self, pixels: &Frame) {
         let mut codes = [ZERO; LEDS * 24];
         for (led, [r, g, b]) in pixels.iter().enumerate() {
             let bits = u32::from_be_bytes([0, *g, *r, *b]);

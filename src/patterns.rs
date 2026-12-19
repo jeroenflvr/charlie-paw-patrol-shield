@@ -1,14 +1,35 @@
 //! Renders the patterns into LED colors.
 //!
-//! Geometry: each strip has 6 LEDs, LED 0 at the top of the shield and LED 5 at the bottom.
-//! When the strips are linked they form one clockwise ring seen from the front: the right
-//! strip top to bottom, then the left strip bottom to top.
+//! Geometry, seen from the front: the shield is an upside-down triangle with 6 LEDs on each
+//! edge. Rows run from 0 (the top edge) to 6 (the side LEDs nearest the bottom tip). Linked
+//! zones form one clockwise ring: the top edge left to right, the right side down, the left
+//! side up.
 
-use crate::state::{LEFT, Pattern, RIGHT, Settings, StripSettings};
+use crate::state::{LEFT, Pattern, RIGHT, Settings, StripSettings, TOP, ZONES};
 
-pub const LEDS: usize = 6;
+/// LEDs per zone (edge of the shield).
+pub const ZONE_LEDS: usize = 6;
+pub const LEDS: usize = ZONES * ZONE_LEDS;
+/// The top edge plus the 6 rows of side LEDs.
+const ROWS: usize = ZONE_LEDS + 1;
 pub type Rgb = [u8; 3];
-pub type Frame = [[Rgb; LEDS]; 2];
+/// The colors in chain order, as sent to the strip.
+pub type Frame = [Rgb; LEDS];
+
+/// The wiring: zone and position for each LED in chain order. Positions run top to bottom
+/// on the sides and left to right on the top edge.
+const fn wiring() -> [(usize, usize); LEDS] {
+    let mut map = [(0, 0); LEDS];
+    let mut k = 0;
+    while k < ZONE_LEDS {
+        map[k] = (TOP, k);
+        map[ZONE_LEDS + k] = (RIGHT, k);
+        map[2 * ZONE_LEDS + k] = (LEFT, ZONE_LEDS - 1 - k);
+        k += 1;
+    }
+    map
+}
+const WIRING: [(usize, usize); LEDS] = wiring();
 
 /// Estimated current per color channel at full output, and the idle current per LED, in µA.
 const CHANNEL_UA: u32 = 16_000;
@@ -17,44 +38,56 @@ const IDLE_UA: u32 = 600;
 /// One LED as seen by a pattern.
 #[derive(Clone, Copy)]
 struct Led {
-    /// Position along the group: the row of a single strip, or the ring index when linked.
+    /// Position along the group: within the zone, or around the ring when linked.
     j: usize,
-    /// Number of LEDs in the group: 6 or 12.
+    /// Number of LEDs in the group: 6, or 18 when linked.
     n: usize,
-    /// 0 at the top of the shield, 5 at the bottom.
+    /// 0 for the top edge, 1-6 for the side LEDs from top to bottom.
     row: usize,
-    side: usize,
+    /// Horizontal position from -1 (left) to 1 (right).
+    x: f32,
+    zone: usize,
+    /// Unique per LED, to seed random effects.
+    id: u32,
+}
+
+impl Led {
+    fn new(id: usize, link: bool) -> Self {
+        let (zone, k) = WIRING[id];
+        let ring = match zone {
+            TOP => k,
+            RIGHT => ZONE_LEDS + k,
+            _ => 3 * ZONE_LEDS - 1 - k,
+        };
+        let (row, x) = match zone {
+            TOP => (0, (k as f32 - 2.5) / 3.0),
+            // The sides narrow toward the bottom tip.
+            RIGHT => (k + 1, 1.0 - k as f32 / ZONE_LEDS as f32),
+            _ => (k + 1, k as f32 / ZONE_LEDS as f32 - 1.0),
+        };
+        let (j, n) = if link { (ring, LEDS) } else { (k, ZONE_LEDS) };
+        Led {
+            j,
+            n,
+            row,
+            x,
+            zone,
+            id: id as u32,
+        }
+    }
+
+    /// 0 at the bottom tip, increasing upward.
+    fn height(self) -> f32 {
+        (ROWS - 1 - self.row) as f32
+    }
 }
 
 /// Renders a frame at `now_ms` and returns the estimated current in mA.
 pub fn render(settings: &Settings, now_ms: u64, frame: &mut Frame) -> u32 {
-    for (side, strip) in frame.iter_mut().enumerate() {
-        let s = &settings.strips[if settings.link { LEFT } else { side }];
-        for (row, pixel) in strip.iter_mut().enumerate() {
-            let led = if !settings.link {
-                Led {
-                    j: row,
-                    n: LEDS,
-                    row,
-                    side,
-                }
-            } else if side == RIGHT {
-                Led {
-                    j: row,
-                    n: 2 * LEDS,
-                    row,
-                    side,
-                }
-            } else {
-                Led {
-                    j: 2 * LEDS - 1 - row,
-                    n: 2 * LEDS,
-                    row,
-                    side,
-                }
-            };
-            *pixel = shade(s, settings.brightness, led, now_ms);
-        }
+    for (id, pixel) in frame.iter_mut().enumerate() {
+        let led = Led::new(id, settings.link);
+        let s = &settings.zones[if settings.link { LEFT } else { led.zone }];
+        *pixel = shade(s, settings.brightness, led, now_ms);
     }
     limit_power(frame, settings.power_limit_ma)
 }
@@ -99,7 +132,7 @@ fn phase_seconds(now_ms: u64, speed: u8) -> f32 {
 
 fn pattern_color(s: &StripSettings, led: Led, t: f32) -> [f32; 3] {
     let color = rgbf(s.color);
-    let height = (LEDS - 1 - led.row) as f32; // 0 at the bottom
+    let height = led.height();
     match s.pattern {
         Pattern::Off => [0.0; 3],
         Pattern::Solid => color,
@@ -108,9 +141,9 @@ fn pattern_color(s: &StripSettings, led: Led, t: f32) -> [f32; 3] {
         Pattern::DownToUp => {
             let c = frac(t / 2.0);
             let level = if c < 0.6 {
-                c / 0.6 * (LEDS as f32 + 0.5)
+                c / 0.6 * (ROWS as f32 + 0.5)
             } else {
-                LEDS as f32 + 1.0
+                ROWS as f32 + 1.0
             };
             let fade = if c > 0.8 { 1.0 - (c - 0.8) / 0.2 } else { 1.0 };
             scale(color, clamp01(level - height) * fade)
@@ -119,7 +152,7 @@ fn pattern_color(s: &StripSettings, led: Led, t: f32) -> [f32; 3] {
         Pattern::Rainbow => hsv(led.j as f32 / led.n as f32 + t * 0.2, 1.0),
         Pattern::Breathe => scale(color, 0.06 + 0.94 * wave(t / 4.0)),
         Pattern::Twinkle => {
-            let h = hash(led.j as u32 * 7919 + led.side as u32 * 104_729);
+            let h = hash(led.id * 7919);
             let period = 1.5 + (h % 1000) as f32 / 400.0;
             let offset = (h >> 10) as f32 / 1024.0;
             let v = wave(t / period + offset);
@@ -179,10 +212,11 @@ fn firefighter(led: Led, t: f32) -> [f32; 3] {
     scale(RED, 0.05 + 0.95 * v * v)
 }
 
-/// Left red, right blue: each side strobes three times in its half of the cycle.
+/// Left half red, right half blue (the top edge is split in the middle): each strobes three
+/// times in its half of the cycle.
 fn police(led: Led, t: f32) -> [f32; 3] {
     let c = frac(t);
-    let (color, start) = if led.side == LEFT {
+    let (color, start) = if led.x < 0.0 {
         ([1.0, 0.0, 0.0], 0.0)
     } else {
         ([0.0, 0.1, 1.0], 0.5)
@@ -200,7 +234,7 @@ fn xmas(led: Led, t: f32) -> [f32; 3] {
     let edge = clamp01(f.min(1.0 - f) * 4.0);
     let mut c = scale(PALETTE[band], 0.25 + 0.75 * smooth(edge));
     let slot = (t * 4.0) as u32;
-    let h = hash(slot.wrapping_mul(31) ^ (led.j as u32 * 131 + led.side as u32 * 977));
+    let h = hash(slot.wrapping_mul(31) ^ (led.id * 131));
     if h.is_multiple_of(14) {
         let sparkle = 1.0 - frac(t * 4.0);
         c = mix(c, [1.0; 3], sparkle);
@@ -210,9 +244,9 @@ fn xmas(led: Led, t: f32) -> [f32; 3] {
 
 /// Flickering flames, hotter at the bottom of the shield.
 fn fire(led: Led, t: f32) -> [f32; 3] {
-    let seed = led.row as u32 * 7 + led.side as u32 * 101;
+    let seed = led.id * 7;
     let n = noise(seed, t * 7.0);
-    let bottom = (led.row + 1) as f32 / LEDS as f32;
+    let bottom = (led.row + 1) as f32 / ROWS as f32;
     let heat = clamp01(0.25 + 0.55 * n + 0.35 * bottom - 0.15);
     [
         clamp01(heat * 1.6),
@@ -234,7 +268,7 @@ fn paw_team(led: Led, t: f32) -> [f32; 3] {
     let step = t / 2.0;
     let i = step as usize % PUPS.len();
     let prev = (i + PUPS.len() - 1) % PUPS.len();
-    let wipe = clamp01(frac(step) / 0.35) * (LEDS as f32 + 1.0);
+    let wipe = clamp01(frac(step) / 0.35) * (ROWS as f32 + 1.0);
     let v = clamp01(wipe - led.row as f32);
     mix(PUPS[prev], PUPS[i], v)
 }
@@ -261,7 +295,8 @@ fn pup_chase(led: Led, t: f32) -> [f32; 3] {
         return [0.0; 3];
     }
     let blue_side = if first_half { LEFT } else { RIGHT };
-    if led.side == blue_side {
+    let side = if led.x < 0.0 { LEFT } else { RIGHT };
+    if side == blue_side {
         CHASE[0]
     } else {
         CHASE[1]
@@ -270,8 +305,8 @@ fn pup_chase(led: Led, t: f32) -> [f32; 3] {
 
 /// A red blaze flickering into yellow, hotter at the bottom.
 fn pup_marshall(led: Led, t: f32) -> [f32; 3] {
-    let n = noise(led.row as u32 * 13 + led.side as u32 * 211, t * 8.0);
-    let bottom = (led.row + 1) as f32 / LEDS as f32;
+    let n = noise(led.id * 13, t * 8.0);
+    let bottom = (led.row + 1) as f32 / ROWS as f32;
     let heat = clamp01(0.2 + 0.6 * n + 0.3 * bottom);
     scale(
         mix(MARSHALL[0], MARSHALL[1], heat * heat),
@@ -291,7 +326,7 @@ fn pup_skye(led: Led, t: f32) -> [f32; 3] {
 
 /// Construction warning lights: top and bottom halves flash yellow in turn over a blue glow.
 fn pup_rubble(led: Led, t: f32) -> [f32; 3] {
-    let top = led.row < LEDS / 2;
+    let top = led.row < ROWS.div_ceil(2);
     let c = frac(t * 1.5);
     let on = if top { c < 0.5 } else { c >= 0.5 };
     if on && frac(c * 2.0) < 0.7 {
@@ -314,14 +349,14 @@ fn pup_rocky(led: Led, t: f32) -> [f32; 3] {
 
 /// Rising and falling water with an orange buoy bobbing on the surface.
 fn pup_zuma(led: Led, t: f32) -> [f32; 3] {
-    let height = (LEDS - 1 - led.row) as f32;
-    let side_shift = led.side as f32 * 0.15;
-    let level = 1.0 + 3.0 * wave(t / 4.0 + side_shift);
+    let height = led.height();
+    let side_shift = led.x * 0.15;
+    let level = 1.0 + 4.0 * wave(t / 4.0 + side_shift);
     let d = height - level;
     if d.abs() < 0.6 {
         ZUMA[0]
     } else if d < 0.0 {
-        let shimmer = noise(led.row as u32 * 5 + led.side as u32 * 71, t * 3.0);
+        let shimmer = noise(led.id * 5, t * 3.0);
         scale(ZUMA[1], 0.35 + 0.65 * shimmer)
     } else {
         [0.0; 3]
@@ -331,13 +366,19 @@ fn pup_zuma(led: Led, t: f32) -> [f32; 3] {
 /// Snowflakes falling over a teal and purple mountain glow.
 fn pup_everest(led: Led, t: f32) -> [f32; 3] {
     let base = scale(
-        mix(EVEREST[0], EVEREST[1], led.row as f32 / (LEDS - 1) as f32),
+        mix(EVEREST[0], EVEREST[1], led.row as f32 / (ROWS - 1) as f32),
         0.3,
     );
     let mut flake: f32 = 0.0;
     for k in 0..2 {
-        let offset = (hash(led.side as u32 * 31 + k) % 1000) as f32 / 1000.0;
-        let pos = frac(t * 0.35 + offset + k as f32 * 0.5) * (LEDS as f32 + 2.0) - 1.0;
+        // Each side is one column of falling snow; every top LED is its own column.
+        let column = if led.zone == TOP {
+            led.id
+        } else {
+            led.zone as u32
+        };
+        let offset = (hash(column * 31 + k) % 1000) as f32 / 1000.0;
+        let pos = frac(t * 0.35 + offset + k as f32 * 0.5) * (ROWS as f32 + 2.0) - 1.0;
         flake = flake.max(clamp01(1.0 - (led.row as f32 - pos).abs()));
     }
     mix(base, [1.0; 3], flake * flake)
@@ -345,7 +386,7 @@ fn pup_everest(led: Led, t: f32) -> [f32; 3] {
 
 /// Jungle leaves rustling, with fireflies blinking in between.
 fn pup_tracker(led: Led, t: f32) -> [f32; 3] {
-    let seed = led.j as u32 * 17 + led.side as u32 * 389;
+    let seed = led.id * 17;
     let leaves = scale(TRACKER[0], 0.25 + 0.6 * noise(seed, t * 1.5));
     let slot = (t * 2.0) as u32;
     if hash(slot.wrapping_mul(97) ^ seed).is_multiple_of(9) {
@@ -357,7 +398,7 @@ fn pup_tracker(led: Led, t: f32) -> [f32; 3] {
 
 /// Dinosaur stomps: an orange shock wave runs up from the bottom, then fades to green.
 fn pup_rex(led: Led, t: f32) -> [f32; 3] {
-    let height = (LEDS - 1 - led.row) as f32;
+    let height = led.height();
     let c = frac(t / 1.4);
     let d = c - height * 0.04;
     let stomp = if d >= 0.0 {
@@ -391,18 +432,18 @@ fn pup_ryder(led: Led, t: f32) -> [f32; 3] {
 
 /// Scales the frame down to the power budget and returns the estimated current in mA.
 fn limit_power(frame: &mut Frame, limit_ma: u16) -> u32 {
-    let sum: u32 = frame.iter().flatten().flatten().map(|&c| c as u32).sum();
-    let leds = (frame.len() * LEDS) as u32;
+    let sum: u32 = frame.iter().flatten().map(|&c| c as u32).sum();
+    let leds = LEDS as u32;
     let idle = leds * IDLE_UA;
     let mut ua = idle + sum * (CHANNEL_UA / 255);
     let limit_ua = limit_ma as u32 * 1000;
     if limit_ma > 0 && ua > limit_ua && limit_ua > idle {
         let budget = (limit_ua - idle) as u64;
         let used = (ua - idle) as u64;
-        for c in frame.iter_mut().flatten().flatten() {
+        for c in frame.iter_mut().flatten() {
             *c = (*c as u64 * budget / used) as u8;
         }
-        let sum: u32 = frame.iter().flatten().flatten().map(|&c| c as u32).sum();
+        let sum: u32 = frame.iter().flatten().map(|&c| c as u32).sum();
         ua = idle + sum * (CHANNEL_UA / 255);
     }
     ua.div_ceil(1000)

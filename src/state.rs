@@ -6,9 +6,12 @@ use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32};
 use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex};
 use embassy_sync::signal::Signal;
 
+/// The zones of the shield; each has its own settings unless they are linked.
 pub const LEFT: usize = 0;
 pub const RIGHT: usize = 1;
-pub const STRIP_NAMES: [&str; 2] = ["left", "right"];
+pub const TOP: usize = 2;
+pub const ZONES: usize = 3;
+pub const ZONE_NAMES: [&str; ZONES] = ["left", "right", "top"];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
@@ -126,9 +129,9 @@ pub struct Settings {
     pub brightness: u8,
     /// LED current budget in mA; 0 disables the limit.
     pub power_limit_ma: u16,
-    /// Both strips act as one 12-LED ring using the left strip's settings.
+    /// All zones act as one 18-LED ring using the left zone's settings.
     pub link: bool,
-    pub strips: [StripSettings; 2],
+    pub zones: [StripSettings; ZONES],
 }
 
 pub const MAX_POWER_LIMIT_MA: u16 = 3000;
@@ -138,19 +141,24 @@ impl Settings {
         brightness: 128,
         power_limit_ma: 1000,
         link: true,
-        strips: [StripSettings {
+        zones: [StripSettings {
             pattern: Pattern::Police,
             brightness: 160,
             color: [0, 80, 255],
             speed: 128,
             density: 100,
-        }; 2],
+        }; ZONES],
     };
 }
 
-const MAGIC: [u8; 4] = *b"PAW1";
-const STRIP_BYTES: usize = 7;
-pub const ENCODED_LEN: usize = MAGIC.len() + 4 + 2 * STRIP_BYTES + 1;
+const MAGIC: [u8; 4] = *b"PAW2";
+/// The two-strip format of earlier firmware; loading it copies the left zone to the top.
+const MAGIC_V1: [u8; 4] = *b"PAW1";
+const ZONE_BYTES: usize = 7;
+const fn encoded_len(zones: usize) -> usize {
+    MAGIC.len() + 4 + zones * ZONE_BYTES + 1
+}
+pub const ENCODED_LEN: usize = encoded_len(ZONES);
 
 impl Settings {
     pub fn encode(&self) -> [u8; ENCODED_LEN] {
@@ -159,9 +167,9 @@ impl Settings {
         out[4] = self.brightness;
         out[5..7].copy_from_slice(&self.power_limit_ma.to_le_bytes());
         out[7] = self.link as u8;
-        for (i, s) in self.strips.iter().enumerate() {
-            let o = 8 + i * STRIP_BYTES;
-            out[o..o + STRIP_BYTES].copy_from_slice(&[
+        for (i, s) in self.zones.iter().enumerate() {
+            let o = 8 + i * ZONE_BYTES;
+            out[o..o + ZONE_BYTES].copy_from_slice(&[
                 s.pattern as u8,
                 s.brightness,
                 s.color[0],
@@ -176,10 +184,13 @@ impl Settings {
     }
 
     pub fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() < ENCODED_LEN
-            || bytes[..4] != MAGIC
-            || bytes[ENCODED_LEN - 1] != checksum(&bytes[..ENCODED_LEN - 1])
-        {
+        let zones = match bytes.get(..4)? {
+            m if m == MAGIC => ZONES,
+            m if m == MAGIC_V1 => 2,
+            _ => return None,
+        };
+        let len = encoded_len(zones);
+        if bytes.len() < len || bytes[len - 1] != checksum(&bytes[..len - 1]) {
             return None;
         }
         let mut settings = Settings {
@@ -188,15 +199,18 @@ impl Settings {
             link: bytes[7] != 0,
             ..Settings::DEFAULT
         };
-        for (i, s) in settings.strips.iter_mut().enumerate() {
-            let b = &bytes[8 + i * STRIP_BYTES..8 + (i + 1) * STRIP_BYTES];
-            *s = StripSettings {
+        for i in 0..zones {
+            let b = &bytes[8 + i * ZONE_BYTES..8 + (i + 1) * ZONE_BYTES];
+            settings.zones[i] = StripSettings {
                 pattern: Pattern::from_u8(b[0])?,
                 brightness: b[1],
                 color: [b[2], b[3], b[4]],
                 speed: b[5],
                 density: b[6].clamp(1, 100),
             };
+        }
+        if zones < ZONES {
+            settings.zones[TOP] = settings.zones[LEFT];
         }
         Some(settings)
     }
