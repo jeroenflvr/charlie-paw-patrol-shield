@@ -190,9 +190,7 @@ impl Action {
 }
 
 /// The button gestures, in the order of `ButtonSettings::actions`.
-pub const GESTURES: usize = 6;
-pub const GESTURE_NAMES: [&str; GESTURES] =
-    ["single", "double", "triple", "hold1", "hold3", "hold6"];
+pub use crate::gestures::{GESTURE_NAMES, GESTURES};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ButtonSettings {
@@ -228,6 +226,8 @@ pub struct Settings {
     pub link: bool,
     pub zones: [StripSettings; ZONES],
     pub button: ButtonSettings,
+    /// The button switched the hotspot on; it stays on after a restart.
+    pub hotspot: bool,
 }
 
 pub const MAX_POWER_LIMIT_MA: u16 = 3000;
@@ -246,20 +246,28 @@ impl Settings {
             density: 100,
         }; ZONES],
         button: ButtonSettings::DEFAULT,
+        hotspot: false,
     };
 }
 
-// Saved formats: v3 adds on/off and the button settings to v2; v2 has three zones, v1 two.
-// Older formats load with the new fields at their defaults and the top zone copying the left.
-const MAGIC: [u8; 4] = *b"PAW3";
+// Saved formats: v4 adds the hotspot to v3; v3 adds on/off and the button settings to v2; v2
+// has three zones, v1 two. Older formats load with the new fields at their defaults and the top
+// zone copying the left.
+const MAGIC: [u8; 4] = *b"PAW4";
+const MAGIC_V3: [u8; 4] = *b"PAW3";
 const MAGIC_V2: [u8; 4] = *b"PAW2";
 const MAGIC_V1: [u8; 4] = *b"PAW1";
 const ZONE_BYTES: usize = 7;
 const BUTTON_BYTES: usize = 1 + 4 + GESTURES;
-const fn encoded_len(zones: usize, button: bool) -> usize {
-    MAGIC.len() + 4 + zones * ZONE_BYTES + if button { BUTTON_BYTES } else { 0 } + 1
+const fn encoded_len(zones: usize, button: bool, hotspot: bool) -> usize {
+    MAGIC.len()
+        + 4
+        + zones * ZONE_BYTES
+        + if button { BUTTON_BYTES } else { 0 }
+        + hotspot as usize
+        + 1
 }
-pub const ENCODED_LEN: usize = encoded_len(ZONES, true);
+pub const ENCODED_LEN: usize = encoded_len(ZONES, true, true);
 
 impl Settings {
     pub fn encode(&self) -> [u8; ENCODED_LEN] {
@@ -286,18 +294,20 @@ impl Settings {
         for (i, a) in self.button.actions.iter().enumerate() {
             out[o + 5 + i] = a.to_u8();
         }
+        out[o + BUTTON_BYTES] = self.hotspot as u8;
         out[ENCODED_LEN - 1] = checksum(&out[..ENCODED_LEN - 1]);
         out
     }
 
     pub fn decode(bytes: &[u8]) -> Option<Self> {
-        let (zones, button) = match bytes.get(..4)? {
-            m if m == MAGIC => (ZONES, true),
-            m if m == MAGIC_V2 => (ZONES, false),
-            m if m == MAGIC_V1 => (2, false),
+        let (zones, button, hotspot) = match bytes.get(..4)? {
+            m if m == MAGIC => (ZONES, true, true),
+            m if m == MAGIC_V3 => (ZONES, true, false),
+            m if m == MAGIC_V2 => (ZONES, false, false),
+            m if m == MAGIC_V1 => (2, false, false),
             _ => return None,
         };
-        let len = encoded_len(zones, button);
+        let len = encoded_len(zones, button, hotspot);
         if bytes.len() < len || bytes[len - 1] != checksum(&bytes[..len - 1]) {
             return None;
         }
@@ -327,6 +337,9 @@ impl Settings {
                 u32::from_le_bytes([b[1], b[2], b[3], b[4]]) & ((1 << Pattern::ALL.len()) - 1);
             for (i, a) in settings.button.actions.iter_mut().enumerate() {
                 *a = Action::from_u8(b[5 + i]);
+            }
+            if hotspot {
+                settings.hotspot = b[BUTTON_BYTES] != 0;
             }
         }
         Some(settings)

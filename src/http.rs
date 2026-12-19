@@ -13,6 +13,7 @@ use embassy_time::{Duration, Instant};
 use embedded_io_async::Write;
 use serde::Deserialize;
 
+use crate::button;
 use crate::state::{
     self, AP_ACTIVE, Action, EST_MA, GESTURE_NAMES, GESTURES, MAX_POWER_LIMIT_MA, Pattern, RSSI,
     STA_CONNECTED, STA_IP, Settings, StripSettings, ZONE_NAMES, ZONES,
@@ -201,9 +202,11 @@ struct Patch<'a> {
     top: Option<StripPatch<'a>>,
     #[serde(borrow)]
     button: Option<ButtonPatch<'a>>,
+    /// A button action to run, applied after the other fields.
+    action: Option<&'a str>,
 }
 
-fn apply_patch(body: &[u8]) -> Result<(), &'static str> {
+pub fn apply_patch(body: &[u8]) -> Result<(), &'static str> {
     let (patch, _) = serde_json_core::from_slice::<Patch>(body).map_err(|_| "Invalid JSON")?;
 
     // Validate pattern names before changing anything.
@@ -218,6 +221,10 @@ fn apply_patch(body: &[u8]) -> Result<(), &'static str> {
     for (p, zone) in patterns.iter_mut().zip(zones) {
         *p = pattern(zone)?;
     }
+    let action = match patch.action {
+        Some(name) => Some(Action::from_name(name).ok_or("Unknown action")?),
+        None => None,
+    };
     let mut cycle = None;
     let mut actions = [None; GESTURES];
     if let Some(b) = &patch.button {
@@ -265,6 +272,9 @@ fn apply_patch(body: &[u8]) -> Result<(), &'static str> {
             if let Some(p) = zone {
                 apply_zone(&mut s.zones[i], p, patterns[i]);
             }
+        }
+        if let Some(action) = action {
+            button::apply(s, action);
         }
     });
     Ok(())

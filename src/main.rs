@@ -3,6 +3,9 @@
 
 mod button;
 mod dns;
+mod espnow;
+mod espnow_frame;
+mod gestures;
 mod http;
 mod leds;
 mod patterns;
@@ -13,7 +16,7 @@ use core::net::Ipv4Addr;
 use core::sync::atomic::Ordering;
 
 use embassy_executor::Spawner;
-use embassy_futures::select::{Either3, select3};
+use embassy_futures::select::{Either, Either3, select, select3};
 use embassy_net::{Ipv4Cidr, Runner, Stack, StackResources, StaticConfigV4};
 use embassy_time::{Duration, Instant, Ticker, Timer, with_timeout};
 use esp_backtrace as _;
@@ -52,8 +55,6 @@ const HOSTNAME: &str = env!("HOSTNAME");
 const AP_IP: Ipv4Addr = Ipv4Addr::new(192, 168, 4, 1);
 /// Start the fallback access point when the station is not connected for this long.
 const FALLBACK_AFTER: Duration = Duration::from_secs(30);
-/// While the access point is up, retry the home network this often (when nobody uses the AP).
-const AP_STA_RETRY: Duration = Duration::from_secs(60);
 const FRAME_PERIOD: Duration = Duration::from_millis(20);
 /// Save settings to flash once they have not changed for this long.
 const SAVE_DELAY: Duration = Duration::from_secs(3);
@@ -137,6 +138,11 @@ async fn main(spawner: Spawner) -> ! {
         ControllerConfig::default().with_initial_config(initial),
     )
     .unwrap();
+    if espnow::enabled() {
+        spawner.spawn(espnow_task(controller.esp_now()).unwrap());
+    } else {
+        log::info!("ESP-NOW is off: no ESPNOW_KEY set");
+    }
 
     let rng = Rng::new();
     let seed = (rng.random() as u64) << 32 | rng.random() as u64;
@@ -204,6 +210,7 @@ fn access_point_config() -> AccessPointConfig {
     };
     AccessPointConfig::default()
         .with_ssid(AP_SSID.try_into().unwrap())
+        .with_channel(espnow_frame::CHANNEL)
         .with_authentication(auth)
 }
 
@@ -240,12 +247,16 @@ async fn button_task(button: Input<'static>) {
     button::run(button).await
 }
 
+#[embassy_executor::task]
+async fn espnow_task(esp_now: esp_radio::esp_now::EspNow) {
+    espnow::run(esp_now).await
+}
+
 /// Lights the board's LED while the shield is on the home Wi-Fi (not in hotspot mode).
 #[embassy_executor::task]
 async fn status_led_task(mut led: Output<'static>) {
     loop {
-        let wifi_mode =
-            STA_CONNECTED.load(Ordering::Relaxed) && !AP_ACTIVE.load(Ordering::Relaxed);
+        let wifi_mode = STA_CONNECTED.load(Ordering::Relaxed) && !AP_ACTIVE.load(Ordering::Relaxed);
         led.set_level(if wifi_mode { Level::Low } else { Level::High });
         Timer::after(Duration::from_millis(250)).await;
     }
@@ -253,19 +264,25 @@ async fn status_led_task(mut led: Output<'static>) {
 
 #[embassy_executor::task]
 async fn save_task(mut storage: Storage) {
+    let mut saved_hotspot = state::settings().hotspot;
     loop {
         state::SETTINGS_CHANGED.wait().await;
-        // Wait until the settings stop changing (e.g. a slider being dragged).
-        while with_timeout(SAVE_DELAY, state::SETTINGS_CHANGED.wait())
-            .await
-            .is_ok()
+        // Wait until the settings stop changing (e.g. a slider being dragged); a hotspot switch
+        // is saved at once, as the shield may be switched off right after it.
+        while state::settings().hotspot == saved_hotspot
+            && with_timeout(SAVE_DELAY, state::SETTINGS_CHANGED.wait())
+                .await
+                .is_ok()
         {}
-        storage.save(&state::settings());
+        let settings = state::settings();
+        storage.save(&settings);
+        saved_hotspot = settings.hotspot;
     }
 }
 
-/// Keeps the station connected and runs the access point while it cannot connect, or while
-/// the button has switched it on.
+/// Runs either the station or only the access point. The access point starts when the button
+/// switches it on or the station cannot connect for FALLBACK_AFTER, and stays on, with the
+/// station off, until the button switches it off again.
 #[embassy_executor::task]
 async fn wifi_task(mut controller: WifiController<'static>, station: Option<StationConfig>) {
     let Some(station) = station else {
@@ -277,101 +294,71 @@ async fn wifi_task(mut controller: WifiController<'static>, station: Option<Stat
     };
 
     let mut disconnected_since = Instant::now();
-    let mut ap_forced = false;
-    // Set when the button switched the hotspot off, so it does not stay on just because the
-    // station is not connected yet; the fallback still returns after FALLBACK_AFTER.
-    let mut ap_dismissed = false;
-    let mut ap_clients: u32 = 0;
+    // Start where the button left it.
+    let mut start_hotspot = state::settings().hotspot;
     loop {
-        let ap_on = AP_ACTIVE.load(Ordering::Relaxed);
         let connected = controller.is_connected();
         STA_CONNECTED.store(connected, Ordering::Relaxed);
-        let want_ap = ap_forced
-            || (!connected
-                && ((ap_on && !ap_dismissed) || disconnected_since.elapsed() > FALLBACK_AFTER));
-        if want_ap != ap_on {
-            let config = if want_ap {
-                Config::AccessPointStation(station.clone(), access_point_config())
-            } else {
-                Config::Station(station.clone())
-            };
-            match controller.set_config(&config) {
-                Ok(()) => {
-                    AP_ACTIVE.store(want_ap, Ordering::Relaxed);
-                    ap_clients = 0;
-                    ap_dismissed = false;
-                    // Changing the mode drops the station; give it time to reconnect before
-                    // the fallback access point counts it as unreachable.
-                    disconnected_since = Instant::now();
-                    if want_ap {
-                        log::info!("Access point '{AP_SSID}' at http://{AP_IP}/");
-                    } else {
-                        log::info!("Access point stopped");
-                    }
-                }
-                Err(e) => {
-                    log::error!("Changing the Wi-Fi mode failed: {e:?}");
-                    Timer::after(Duration::from_secs(1)).await;
-                }
-            }
-            // Changing the mode can drop the connection; look again.
-            continue;
-        }
-
-        if connected {
-            if wait_while_connected(&mut controller).await {
-                ap_forced = !ap_on;
-                ap_dismissed = ap_on;
-            } else {
+        // `Some(by_button)` switches to the hotspot.
+        let hotspot = if core::mem::take(&mut start_hotspot) {
+            Some(true)
+        } else if connected {
+            let toggled = wait_while_connected(&mut controller).await;
+            if !toggled {
                 RSSI.store(0, Ordering::Relaxed);
                 disconnected_since = Instant::now();
             }
+            toggled.then_some(true)
+        } else if disconnected_since.elapsed() > FALLBACK_AFTER {
+            Some(false)
+        } else {
+            log::info!("Connecting to '{WIFI_SSID}'...");
+            let attempt = with_timeout(Duration::from_secs(20), controller.connect_async());
+            match select(attempt, TOGGLE_HOTSPOT.wait()).await {
+                Either::First(Ok(Ok(_))) => {
+                    log::info!("Connected to '{WIFI_SSID}'");
+                    None
+                }
+                Either::First(Ok(Err(e))) => {
+                    log::warn!("Wi-Fi connection failed: {e:?}");
+                    Timer::after(Duration::from_secs(3)).await;
+                    None
+                }
+                Either::First(Err(_)) => {
+                    log::warn!("Wi-Fi connection timed out");
+                    let _ = controller.disconnect_async().await;
+                    None
+                }
+                Either::Second(()) => Some(true),
+            }
+        };
+        let Some(by_button) = hotspot else {
             continue;
+        };
+        if by_button {
+            state::update_settings(|s| s.hotspot = true);
         }
 
-        if ap_on {
-            // Scanning for the home network would disturb phones on the access point, so only
-            // retry it periodically while nobody is connected.
-            let wait = select3(
-                Timer::after(AP_STA_RETRY),
-                controller.wait_for_access_point_connected_event_async(),
-                TOGGLE_HOTSPOT.wait(),
-            )
-            .await;
-            match wait {
-                Either3::First(()) if ap_clients == 0 => {}
-                Either3::Second(Ok(esp_radio::wifi::ap::EventInfo::Connected(_))) => {
-                    ap_clients += 1;
-                    continue;
-                }
-                Either3::Second(Ok(esp_radio::wifi::ap::EventInfo::Disconnected(_))) => {
-                    ap_clients = ap_clients.saturating_sub(1);
-                    continue;
-                }
-                Either3::Third(()) => {
-                    // The hotspot is on here, so the toggle switches it off. Restart the
-                    // fallback timer, or the fallback would switch it straight back on.
-                    ap_forced = false;
-                    ap_dismissed = true;
-                    disconnected_since = Instant::now();
-                    continue;
-                }
-                _ => continue,
-            }
-        }
+        STA_CONNECTED.store(false, Ordering::Relaxed);
+        RSSI.store(0, Ordering::Relaxed);
+        set_mode(&mut controller, Config::AccessPoint(access_point_config())).await;
+        AP_ACTIVE.store(true, Ordering::Relaxed);
+        log::info!("Access point '{AP_SSID}' at http://{AP_IP}/");
+        TOGGLE_HOTSPOT.wait().await;
+        state::update_settings(|s| s.hotspot = false);
 
-        log::info!("Connecting to '{WIFI_SSID}'...");
-        match with_timeout(Duration::from_secs(20), controller.connect_async()).await {
-            Ok(Ok(_)) => log::info!("Connected to '{WIFI_SSID}'"),
-            Ok(Err(e)) => {
-                log::warn!("Wi-Fi connection failed: {e:?}");
-                Timer::after(Duration::from_secs(3)).await;
-            }
-            Err(_) => {
-                log::warn!("Wi-Fi connection timed out");
-                let _ = controller.disconnect_async().await;
-            }
-        }
+        set_mode(&mut controller, Config::Station(station.clone())).await;
+        AP_ACTIVE.store(false, Ordering::Relaxed);
+        log::info!("Access point stopped");
+        // Give the station time to connect before the fallback access point starts.
+        disconnected_since = Instant::now();
+    }
+}
+
+async fn set_mode(controller: &mut WifiController<'static>, config: Config) {
+    while let Err(e) = controller.set_config(&config) {
+        log::error!("Changing the Wi-Fi mode failed: {e:?}");
+        Timer::after(Duration::from_secs(1)).await;
     }
 }
 

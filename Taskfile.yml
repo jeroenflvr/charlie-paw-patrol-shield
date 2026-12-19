@@ -11,6 +11,8 @@ vars:
   PROFILE: release
   TARGET_DIR: target/{{.BOARD}}
   ELF: '{{.TARGET_DIR}}/riscv32imac-unknown-none-elf/{{.PROFILE}}/{{.APP}}'
+  SENDER_ELF: '{{.TARGET_DIR}}/riscv32imac-unknown-none-elf/{{.PROFILE}}/examples/espnow_sender'
+  REMOTE_ELF: remote/target/riscv32imac-unknown-none-elf/release/paw-patrol-remote
   CARGO_ARGS: --release --features {{.BOARD}} --target-dir {{.TARGET_DIR}}
   PORT_ARG: '{{if .PORT}}--port "{{.PORT}}"{{end}}'
 
@@ -61,6 +63,55 @@ tasks:
     deps: [build]
     cmds:
       - espflash flash --chip {{.BOARD}} {{.PORT_ARG}} --monitor {{.ELF}}
+
+  sender:build:
+    desc: Build the ESP-NOW serial sender example for a second ESP32-C6 (needs ESPNOW_KEY)
+    deps: [board]
+    cmds:
+      - cargo build --example espnow_sender {{.CARGO_ARGS}}
+
+  sender:flash:monitor:
+    desc: Flash the ESP-NOW serial sender and open its serial monitor to type messages
+    deps: [sender:build]
+    cmds:
+      - espflash flash --chip {{.BOARD}} {{.PORT_ARG}} --monitor {{.SENDER_ELF}}
+
+  remote:build:
+    desc: Build the button remote in remote/ (needs ESPNOW_KEY in .env)
+    dir: remote
+    cmds:
+      - cargo build --release
+
+  remote:flash:
+    desc: Build and flash the button remote (optional PORT)
+    deps: [remote:build]
+    cmds:
+      - espflash flash --chip esp32c6 {{.PORT_ARG}} {{.REMOTE_ELF}}
+
+  remote:monitor:
+    desc: Open the button remote's serial monitor (optional PORT)
+    deps: [remote:build]
+    cmds:
+      - espflash monitor --chip esp32c6 {{.PORT_ARG}} --elf {{.REMOTE_ELF}}
+
+  remote:flash:monitor:
+    desc: Build and flash the button remote and open its serial monitor (optional PORT)
+    deps: [remote:build]
+    cmds:
+      - espflash flash --chip esp32c6 {{.PORT_ARG}} --monitor {{.REMOTE_ELF}}
+
+  remote:check:
+    desc: Check the button remote's formatting and run clippy
+    dir: remote
+    cmds:
+      - cargo fmt --check
+      - cargo clippy --release -- -D warnings
+
+  remote:clean:
+    desc: Clean the button remote's build outputs
+    dir: remote
+    cmds:
+      - cargo clean
 
   test:
     desc: Test the init script

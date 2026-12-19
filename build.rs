@@ -7,6 +7,7 @@ const SETTINGS: &[(&str, &str)] = &[
     ("AP_SSID", "PawPatrolShield"),
     ("AP_PASSWORD", ""),
     ("HOSTNAME", "shield"),
+    ("ESPNOW_KEY", ""),
 ];
 
 fn main() {
@@ -32,6 +33,12 @@ fn embed_settings() {
         }
         if *key == "AP_PASSWORD" && !value.is_empty() && value.len() < 8 {
             panic!("AP_PASSWORD must be at least 8 characters (or empty for an open access point)");
+        }
+        if *key == "ESPNOW_KEY"
+            && !value.is_empty()
+            && (value.len() != 64 || !value.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            panic!("ESPNOW_KEY must be 64 hex digits (e.g. from `openssl rand -hex 32`)");
         }
         println!("cargo:rustc-env={key}={value}");
     }
