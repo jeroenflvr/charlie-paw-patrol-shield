@@ -30,6 +30,9 @@ can be changed on the page (17 LEDs at full white draw roughly 850-950 mA).
 A push button between D3 (GPIO21) and GND controls the shield without a phone;
 the internal pull-up is used, so no resistor is needed.
 
+The XIAO's own user LED (GPIO15) is on while the shield is connected to the
+home Wi-Fi and off while the hotspot is running.
+
 ## Configuration
 
 Settings are read from `.env` when building (variables in the environment take

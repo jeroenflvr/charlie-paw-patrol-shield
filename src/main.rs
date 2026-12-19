@@ -122,6 +122,10 @@ async fn main(spawner: Spawner) -> ! {
     );
     spawner.spawn(button_task(button).unwrap());
 
+    // The XIAO's user LED on GPIO15 lights when driven low.
+    let status_led = Output::new(peripherals.GPIO15, Level::High, OutputConfig::default());
+    spawner.spawn(status_led_task(status_led).unwrap());
+
     // Wi-Fi.
     let station = station_config();
     let initial = match &station {
@@ -236,6 +240,17 @@ async fn button_task(button: Input<'static>) {
     button::run(button).await
 }
 
+/// Lights the board's LED while the shield is on the home Wi-Fi (not in hotspot mode).
+#[embassy_executor::task]
+async fn status_led_task(mut led: Output<'static>) {
+    loop {
+        let wifi_mode =
+            STA_CONNECTED.load(Ordering::Relaxed) && !AP_ACTIVE.load(Ordering::Relaxed);
+        led.set_level(if wifi_mode { Level::Low } else { Level::High });
+        Timer::after(Duration::from_millis(250)).await;
+    }
+}
+
 #[embassy_executor::task]
 async fn save_task(mut storage: Storage) {
     loop {
@@ -263,13 +278,17 @@ async fn wifi_task(mut controller: WifiController<'static>, station: Option<Stat
 
     let mut disconnected_since = Instant::now();
     let mut ap_forced = false;
+    // Set when the button switched the hotspot off, so it does not stay on just because the
+    // station is not connected yet; the fallback still returns after FALLBACK_AFTER.
+    let mut ap_dismissed = false;
     let mut ap_clients: u32 = 0;
     loop {
         let ap_on = AP_ACTIVE.load(Ordering::Relaxed);
         let connected = controller.is_connected();
         STA_CONNECTED.store(connected, Ordering::Relaxed);
-        let want_ap =
-            ap_forced || (!connected && (ap_on || disconnected_since.elapsed() > FALLBACK_AFTER));
+        let want_ap = ap_forced
+            || (!connected
+                && ((ap_on && !ap_dismissed) || disconnected_since.elapsed() > FALLBACK_AFTER));
         if want_ap != ap_on {
             let config = if want_ap {
                 Config::AccessPointStation(station.clone(), access_point_config())
@@ -280,6 +299,7 @@ async fn wifi_task(mut controller: WifiController<'static>, station: Option<Stat
                 Ok(()) => {
                     AP_ACTIVE.store(want_ap, Ordering::Relaxed);
                     ap_clients = 0;
+                    ap_dismissed = false;
                     // Changing the mode drops the station; give it time to reconnect before
                     // the fallback access point counts it as unreachable.
                     disconnected_since = Instant::now();
@@ -300,7 +320,8 @@ async fn wifi_task(mut controller: WifiController<'static>, station: Option<Stat
 
         if connected {
             if wait_while_connected(&mut controller).await {
-                ap_forced = !ap_forced;
+                ap_forced = !ap_on;
+                ap_dismissed = ap_on;
             } else {
                 RSSI.store(0, Ordering::Relaxed);
                 disconnected_since = Instant::now();
@@ -328,7 +349,11 @@ async fn wifi_task(mut controller: WifiController<'static>, station: Option<Stat
                     continue;
                 }
                 Either3::Third(()) => {
-                    ap_forced = !ap_forced;
+                    // The hotspot is on here, so the toggle switches it off. Restart the
+                    // fallback timer, or the fallback would switch it straight back on.
+                    ap_forced = false;
+                    ap_dismissed = true;
+                    disconnected_since = Instant::now();
                     continue;
                 }
                 _ => continue,
