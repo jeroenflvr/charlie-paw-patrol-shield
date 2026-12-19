@@ -123,21 +123,118 @@ pub struct StripSettings {
     pub density: u8,
 }
 
+/// What a button gesture does.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Action {
+    Nothing,
+    /// The next pattern in the cycle list.
+    Next,
+    Previous,
+    /// Switches the LEDs off or back on, keeping all settings.
+    OnOff,
+    /// Steps the master brightness up, wrapping to the lowest level.
+    Brightness,
+    /// Toggles whether all edges act as one ring.
+    Link,
+    /// Shows this pattern.
+    Pattern(Pattern),
+}
+
+impl Action {
+    const NAMES: [(Action, &'static str); 6] = [
+        (Action::Nothing, "none"),
+        (Action::Next, "next"),
+        (Action::Previous, "previous"),
+        (Action::OnOff, "on_off"),
+        (Action::Brightness, "brightness"),
+        (Action::Link, "link"),
+    ];
+
+    /// The API name: one of the names above, or a pattern name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Action::Pattern(p) => p.name(),
+            _ => Self::NAMES
+                .iter()
+                .find(|(a, _)| *a == self)
+                .map_or("none", |(_, n)| n),
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::NAMES
+            .iter()
+            .find(|(_, n)| *n == name)
+            .map(|(a, _)| *a)
+            .or_else(|| Pattern::from_name(name).map(Action::Pattern))
+    }
+
+    fn to_u8(self) -> u8 {
+        match self {
+            Action::Pattern(p) => 64 + p as u8,
+            _ => Self::NAMES
+                .iter()
+                .position(|(a, _)| *a == self)
+                .unwrap_or(0) as u8,
+        }
+    }
+
+    fn from_u8(value: u8) -> Self {
+        match value {
+            64.. => Pattern::from_u8(value - 64).map_or(Action::Nothing, Action::Pattern),
+            _ => Self::NAMES
+                .get(value as usize)
+                .map_or(Action::Nothing, |(a, _)| *a),
+        }
+    }
+}
+
+/// The button gestures, in the order of `ButtonSettings::actions`.
+pub const GESTURES: usize = 6;
+pub const GESTURE_NAMES: [&str; GESTURES] =
+    ["single", "double", "triple", "hold1", "hold3", "hold6"];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ButtonSettings {
+    /// The patterns that next/previous cycle through: bit `n` is `Pattern::ALL[n]`.
+    pub cycle: u32,
+    pub actions: [Action; GESTURES],
+}
+
+impl ButtonSettings {
+    pub const DEFAULT: ButtonSettings = ButtonSettings {
+        // Everything except "off".
+        cycle: ((1u32 << Pattern::ALL.len()) - 1) & !(1 << Pattern::Off as u32),
+        actions: [
+            Action::Next,
+            Action::Previous,
+            Action::Pattern(Pattern::Chase),
+            Action::OnOff,
+            Action::Brightness,
+            Action::Nothing,
+        ],
+    };
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Settings {
+    /// Whether the LEDs are on; switching off keeps all other settings.
+    pub on: bool,
     /// Master brightness, 0-255.
     pub brightness: u8,
     /// LED current budget in mA; 0 disables the limit.
     pub power_limit_ma: u16,
-    /// All zones act as one 18-LED ring using the left zone's settings.
+    /// All zones act as one ring using the left zone's settings.
     pub link: bool,
     pub zones: [StripSettings; ZONES],
+    pub button: ButtonSettings,
 }
 
 pub const MAX_POWER_LIMIT_MA: u16 = 3000;
 
 impl Settings {
     pub const DEFAULT: Settings = Settings {
+        on: true,
         brightness: 128,
         power_limit_ma: 1000,
         link: true,
@@ -148,17 +245,21 @@ impl Settings {
             speed: 128,
             density: 100,
         }; ZONES],
+        button: ButtonSettings::DEFAULT,
     };
 }
 
-const MAGIC: [u8; 4] = *b"PAW2";
-/// The two-strip format of earlier firmware; loading it copies the left zone to the top.
+// Saved formats: v3 adds on/off and the button settings to v2; v2 has three zones, v1 two.
+// Older formats load with the new fields at their defaults and the top zone copying the left.
+const MAGIC: [u8; 4] = *b"PAW3";
+const MAGIC_V2: [u8; 4] = *b"PAW2";
 const MAGIC_V1: [u8; 4] = *b"PAW1";
 const ZONE_BYTES: usize = 7;
-const fn encoded_len(zones: usize) -> usize {
-    MAGIC.len() + 4 + zones * ZONE_BYTES + 1
+const BUTTON_BYTES: usize = 1 + 4 + GESTURES;
+const fn encoded_len(zones: usize, button: bool) -> usize {
+    MAGIC.len() + 4 + zones * ZONE_BYTES + if button { BUTTON_BYTES } else { 0 } + 1
 }
-pub const ENCODED_LEN: usize = encoded_len(ZONES);
+pub const ENCODED_LEN: usize = encoded_len(ZONES, true);
 
 impl Settings {
     pub fn encode(&self) -> [u8; ENCODED_LEN] {
@@ -179,17 +280,24 @@ impl Settings {
                 s.density,
             ]);
         }
+        let o = 8 + ZONES * ZONE_BYTES;
+        out[o] = self.on as u8;
+        out[o + 1..o + 5].copy_from_slice(&self.button.cycle.to_le_bytes());
+        for (i, a) in self.button.actions.iter().enumerate() {
+            out[o + 5 + i] = a.to_u8();
+        }
         out[ENCODED_LEN - 1] = checksum(&out[..ENCODED_LEN - 1]);
         out
     }
 
     pub fn decode(bytes: &[u8]) -> Option<Self> {
-        let zones = match bytes.get(..4)? {
-            m if m == MAGIC => ZONES,
-            m if m == MAGIC_V1 => 2,
+        let (zones, button) = match bytes.get(..4)? {
+            m if m == MAGIC => (ZONES, true),
+            m if m == MAGIC_V2 => (ZONES, false),
+            m if m == MAGIC_V1 => (2, false),
             _ => return None,
         };
-        let len = encoded_len(zones);
+        let len = encoded_len(zones, button);
         if bytes.len() < len || bytes[len - 1] != checksum(&bytes[..len - 1]) {
             return None;
         }
@@ -211,6 +319,15 @@ impl Settings {
         }
         if zones < ZONES {
             settings.zones[TOP] = settings.zones[LEFT];
+        }
+        if button {
+            let b = &bytes[8 + zones * ZONE_BYTES..];
+            settings.on = b[0] != 0;
+            settings.button.cycle =
+                u32::from_le_bytes([b[1], b[2], b[3], b[4]]) & ((1 << Pattern::ALL.len()) - 1);
+            for (i, a) in settings.button.actions.iter_mut().enumerate() {
+                *a = Action::from_u8(b[5 + i]);
+            }
         }
         Some(settings)
     }
@@ -248,5 +365,9 @@ pub static EST_MA: AtomicU32 = AtomicU32::new(0);
 pub static RSSI: AtomicI32 = AtomicI32::new(0);
 pub static STA_CONNECTED: AtomicBool = AtomicBool::new(false);
 pub static AP_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// Raised by the button to toggle the hotspot.
+pub static TOGGLE_HOTSPOT: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+/// Raised by the button to flash the LEDs white this many times.
+pub static FEEDBACK: Signal<CriticalSectionRawMutex, u8> = Signal::new();
 /// The station's IPv4 address (`Ipv4Addr::to_bits`), 0 if none.
 pub static STA_IP: AtomicU32 = AtomicU32::new(0);

@@ -1,17 +1,20 @@
 //! Renders the patterns into LED colors.
 //!
 //! Geometry, seen from the front: the shield is an upside-down triangle with 6 LEDs on each
-//! edge. Rows run from 0 (the top edge) to 6 (the side LEDs nearest the bottom tip). Linked
+//! side and 5 on the top edge. Rows run from 0 (the top edge) to 6 (the side LEDs nearest the
+//! bottom tip). Linked
 //! zones form one clockwise ring: the top edge left to right, the right side down, the left
 //! side up.
 
 use crate::state::{LEFT, Pattern, RIGHT, Settings, StripSettings, TOP, ZONES};
 
-/// LEDs per zone (edge of the shield).
-pub const ZONE_LEDS: usize = 6;
-pub const LEDS: usize = ZONES * ZONE_LEDS;
-/// The top edge plus the 6 rows of side LEDs.
-const ROWS: usize = ZONE_LEDS + 1;
+/// LEDs on each side, and on the top edge.
+const SIDE_LEDS: usize = 6;
+const TOP_LEDS: usize = 5;
+pub const LEDS: usize = 2 * SIDE_LEDS + TOP_LEDS;
+const _: () = assert!(ZONES == 3);
+/// The top edge plus the rows of side LEDs.
+const ROWS: usize = SIDE_LEDS + 1;
 pub type Rgb = [u8; 3];
 /// The colors in chain order, as sent to the strip.
 pub type Frame = [Rgb; LEDS];
@@ -21,10 +24,14 @@ pub type Frame = [Rgb; LEDS];
 const fn wiring() -> [(usize, usize); LEDS] {
     let mut map = [(0, 0); LEDS];
     let mut k = 0;
-    while k < ZONE_LEDS {
+    while k < TOP_LEDS {
         map[k] = (TOP, k);
-        map[ZONE_LEDS + k] = (RIGHT, k);
-        map[2 * ZONE_LEDS + k] = (LEFT, ZONE_LEDS - 1 - k);
+        k += 1;
+    }
+    k = 0;
+    while k < SIDE_LEDS {
+        map[TOP_LEDS + k] = (RIGHT, k);
+        map[TOP_LEDS + SIDE_LEDS + k] = (LEFT, SIDE_LEDS - 1 - k);
         k += 1;
     }
     map
@@ -40,7 +47,7 @@ const IDLE_UA: u32 = 600;
 struct Led {
     /// Position along the group: within the zone, or around the ring when linked.
     j: usize,
-    /// Number of LEDs in the group: 6, or 18 when linked.
+    /// Number of LEDs in the group: the zone length, or all LEDs when linked.
     n: usize,
     /// 0 for the top edge, 1-6 for the side LEDs from top to bottom.
     row: usize,
@@ -56,16 +63,18 @@ impl Led {
         let (zone, k) = WIRING[id];
         let ring = match zone {
             TOP => k,
-            RIGHT => ZONE_LEDS + k,
-            _ => 3 * ZONE_LEDS - 1 - k,
+            RIGHT => TOP_LEDS + k,
+            _ => LEDS - 1 - k,
         };
         let (row, x) = match zone {
-            TOP => (0, (k as f32 - 2.5) / 3.0),
+            // The middle LED of the top edge is at x = 0.
+            TOP => (0, (k as f32 - (TOP_LEDS - 1) as f32 / 2.0) / 3.0),
             // The sides narrow toward the bottom tip.
-            RIGHT => (k + 1, 1.0 - k as f32 / ZONE_LEDS as f32),
-            _ => (k + 1, k as f32 / ZONE_LEDS as f32 - 1.0),
+            RIGHT => (k + 1, 1.0 - k as f32 / SIDE_LEDS as f32),
+            _ => (k + 1, k as f32 / SIDE_LEDS as f32 - 1.0),
         };
-        let (j, n) = if link { (ring, LEDS) } else { (k, ZONE_LEDS) };
+        let zone_len = if zone == TOP { TOP_LEDS } else { SIDE_LEDS };
+        let (j, n) = if link { (ring, LEDS) } else { (k, zone_len) };
         Led {
             j,
             n,
@@ -84,6 +93,10 @@ impl Led {
 
 /// Renders a frame at `now_ms` and returns the estimated current in mA.
 pub fn render(settings: &Settings, now_ms: u64, frame: &mut Frame) -> u32 {
+    if !settings.on {
+        *frame = [[0; 3]; LEDS];
+        return limit_power(frame, 0);
+    }
     for (id, pixel) in frame.iter_mut().enumerate() {
         let led = Led::new(id, settings.link);
         let s = &settings.zones[if settings.link { LEFT } else { led.zone }];
@@ -216,13 +229,15 @@ fn firefighter(led: Led, t: f32) -> [f32; 3] {
 /// times in its half of the cycle.
 fn police(led: Led, t: f32) -> [f32; 3] {
     let c = frac(t);
-    let (color, start) = if led.x < 0.0 {
-        ([1.0, 0.0, 0.0], 0.0)
+    let flashing = |start: f32| (0..3).any(|k| in_flash(c, start + 0.12 * k as f32));
+    // The LED in the middle of the top edge (x = 0) joins both halves.
+    if led.x <= 0.0 && flashing(0.0) {
+        [1.0, 0.0, 0.0]
+    } else if led.x >= 0.0 && flashing(0.5) {
+        [0.0, 0.1, 1.0]
     } else {
-        ([0.0, 0.1, 1.0], 0.5)
-    };
-    let on = (0..3).any(|k| in_flash(c, start + 0.12 * k as f32));
-    if on { color } else { [0.0; 3] }
+        [0.0; 3]
+    }
 }
 
 /// Red, green and white bands circling around, with white sparkles.
@@ -296,7 +311,8 @@ fn pup_chase(led: Led, t: f32) -> [f32; 3] {
     }
     let blue_side = if first_half { LEFT } else { RIGHT };
     let side = if led.x < 0.0 { LEFT } else { RIGHT };
-    if side == blue_side {
+    // The LED in the middle of the top edge is always blue.
+    if side == blue_side || led.x == 0.0 {
         CHASE[0]
     } else {
         CHASE[1]

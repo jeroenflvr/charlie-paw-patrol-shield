@@ -41,7 +41,7 @@ edge-nal = "0.7"
 edge-nal-embassy = "0.9.1"
 critical-section = "1.2"
 static_cell = "2.1.1"
-heapless = "0.9.4"
+heapless = { version = "0.9.4", features = ["serde"] }
 serde = { version = "1.0", default-features = false, features = ["derive"] }
 serde-json-core = "0.7.0"
 

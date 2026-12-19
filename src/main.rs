@@ -1,6 +1,7 @@
 #![no_std]
 #![no_main]
 
+mod button;
 mod dns;
 mod http;
 mod leds;
@@ -12,14 +13,14 @@ use core::net::Ipv4Addr;
 use core::sync::atomic::Ordering;
 
 use embassy_executor::Spawner;
-use embassy_futures::select::{Either, select};
+use embassy_futures::select::{Either3, select3};
 use embassy_net::{Ipv4Cidr, Runner, Stack, StackResources, StaticConfigV4};
 use embassy_time::{Duration, Instant, Ticker, Timer, with_timeout};
 use esp_backtrace as _;
 use esp_hal::{
     clock::CpuClock,
     flash::Flash,
-    gpio::{Level, Output, OutputConfig},
+    gpio::{Input, InputConfig, Level, Output, OutputConfig, Pull},
     ram,
     rmt::{Rmt, RmtConfig, TxConfig},
     rng::Rng,
@@ -34,7 +35,7 @@ use static_cell::StaticCell;
 
 use crate::leds::Strip;
 use crate::patterns::Frame;
-use crate::state::{AP_ACTIVE, EST_MA, RSSI, STA_CONNECTED, STA_IP};
+use crate::state::{AP_ACTIVE, EST_MA, FEEDBACK, RSSI, STA_CONNECTED, STA_IP, TOGGLE_HOTSPOT};
 use crate::storage::Storage;
 
 #[cfg(not(feature = "esp32c6"))]
@@ -56,6 +57,11 @@ const AP_STA_RETRY: Duration = Duration::from_secs(60);
 const FRAME_PERIOD: Duration = Duration::from_millis(20);
 /// Save settings to flash once they have not changed for this long.
 const SAVE_DELAY: Duration = Duration::from_secs(3);
+
+/// Button feedback flashes: white at this level, on for the first part of each period.
+const FEEDBACK_LEVEL: u8 = 60;
+const FEEDBACK_PERIOD_MS: u64 = 250;
+const FEEDBACK_ON_MS: u64 = 100;
 
 const STA_HTTP_TASKS: usize = 3;
 const AP_HTTP_TASKS: usize = 2;
@@ -108,6 +114,13 @@ async fn main(spawner: Spawner) -> ! {
     if let Some(storage) = storage {
         spawner.spawn(save_task(storage).unwrap());
     }
+
+    // The button on D3 (GPIO21) switches to GND.
+    let button = Input::new(
+        peripherals.GPIO21,
+        InputConfig::default().with_pull(Pull::Up),
+    );
+    spawner.spawn(button_task(button).unwrap());
 
     // Wi-Fi.
     let station = station_config();
@@ -194,13 +207,33 @@ fn access_point_config() -> AccessPointConfig {
 async fn led_task(mut strip: Strip) {
     let mut frame: Frame = [[0; 3]; patterns::LEDS];
     let mut ticker = Ticker::every(FRAME_PERIOD);
+    let mut feedback: Option<(u8, Instant)> = None;
     loop {
         let settings = state::settings();
-        let ma = patterns::render(&settings, Instant::now().as_millis(), &mut frame);
+        let now = Instant::now();
+        let mut ma = patterns::render(&settings, now.as_millis(), &mut frame);
+        if let Some(count) = FEEDBACK.try_take() {
+            feedback = Some((count, now));
+        }
+        if let Some((count, start)) = feedback {
+            // Button feedback: short white flashes over the pattern.
+            let elapsed = (now - start).as_millis();
+            if elapsed >= count as u64 * FEEDBACK_PERIOD_MS {
+                feedback = None;
+            } else if elapsed % FEEDBACK_PERIOD_MS < FEEDBACK_ON_MS {
+                frame = [[FEEDBACK_LEVEL; 3]; patterns::LEDS];
+                ma = ma.max(patterns::LEDS as u32 * FEEDBACK_LEVEL as u32 * 3 * 16 / 255);
+            }
+        }
         EST_MA.store(ma, Ordering::Relaxed);
         strip.write(&frame);
         ticker.next().await;
     }
+}
+
+#[embassy_executor::task]
+async fn button_task(button: Input<'static>) {
+    button::run(button).await
 }
 
 #[embassy_executor::task]
@@ -216,7 +249,8 @@ async fn save_task(mut storage: Storage) {
     }
 }
 
-/// Keeps the station connected; runs the access point while it cannot connect.
+/// Keeps the station connected and runs the access point while it cannot connect, or while
+/// the button has switched it on.
 #[embassy_executor::task]
 async fn wifi_task(mut controller: WifiController<'static>, station: Option<StationConfig>) {
     let Some(station) = station else {
@@ -228,37 +262,73 @@ async fn wifi_task(mut controller: WifiController<'static>, station: Option<Stat
     };
 
     let mut disconnected_since = Instant::now();
+    let mut ap_forced = false;
     let mut ap_clients: u32 = 0;
     loop {
-        if !AP_ACTIVE.load(Ordering::Relaxed) && disconnected_since.elapsed() > FALLBACK_AFTER {
-            log::warn!("Cannot reach '{WIFI_SSID}'; starting access point '{AP_SSID}'");
-            let config = Config::AccessPointStation(station.clone(), access_point_config());
+        let ap_on = AP_ACTIVE.load(Ordering::Relaxed);
+        let connected = controller.is_connected();
+        STA_CONNECTED.store(connected, Ordering::Relaxed);
+        let want_ap =
+            ap_forced || (!connected && (ap_on || disconnected_since.elapsed() > FALLBACK_AFTER));
+        if want_ap != ap_on {
+            let config = if want_ap {
+                Config::AccessPointStation(station.clone(), access_point_config())
+            } else {
+                Config::Station(station.clone())
+            };
             match controller.set_config(&config) {
                 Ok(()) => {
-                    AP_ACTIVE.store(true, Ordering::Relaxed);
+                    AP_ACTIVE.store(want_ap, Ordering::Relaxed);
                     ap_clients = 0;
-                    log::info!("Access point '{AP_SSID}' at http://{AP_IP}/");
+                    // Changing the mode drops the station; give it time to reconnect before
+                    // the fallback access point counts it as unreachable.
+                    disconnected_since = Instant::now();
+                    if want_ap {
+                        log::info!("Access point '{AP_SSID}' at http://{AP_IP}/");
+                    } else {
+                        log::info!("Access point stopped");
+                    }
                 }
-                Err(e) => log::error!("Starting the access point failed: {e:?}"),
+                Err(e) => {
+                    log::error!("Changing the Wi-Fi mode failed: {e:?}");
+                    Timer::after(Duration::from_secs(1)).await;
+                }
             }
+            // Changing the mode can drop the connection; look again.
+            continue;
         }
 
-        if AP_ACTIVE.load(Ordering::Relaxed) {
+        if connected {
+            if wait_while_connected(&mut controller).await {
+                ap_forced = !ap_forced;
+            } else {
+                RSSI.store(0, Ordering::Relaxed);
+                disconnected_since = Instant::now();
+            }
+            continue;
+        }
+
+        if ap_on {
             // Scanning for the home network would disturb phones on the access point, so only
             // retry it periodically while nobody is connected.
-            let wait = select(
+            let wait = select3(
                 Timer::after(AP_STA_RETRY),
                 controller.wait_for_access_point_connected_event_async(),
+                TOGGLE_HOTSPOT.wait(),
             )
             .await;
             match wait {
-                Either::First(()) if ap_clients == 0 => {}
-                Either::Second(Ok(esp_radio::wifi::ap::EventInfo::Connected(_))) => {
+                Either3::First(()) if ap_clients == 0 => {}
+                Either3::Second(Ok(esp_radio::wifi::ap::EventInfo::Connected(_))) => {
                     ap_clients += 1;
                     continue;
                 }
-                Either::Second(Ok(esp_radio::wifi::ap::EventInfo::Disconnected(_))) => {
+                Either3::Second(Ok(esp_radio::wifi::ap::EventInfo::Disconnected(_))) => {
                     ap_clients = ap_clients.saturating_sub(1);
+                    continue;
+                }
+                Either3::Third(()) => {
+                    ap_forced = !ap_forced;
                     continue;
                 }
                 _ => continue,
@@ -267,25 +337,7 @@ async fn wifi_task(mut controller: WifiController<'static>, station: Option<Stat
 
         log::info!("Connecting to '{WIFI_SSID}'...");
         match with_timeout(Duration::from_secs(20), controller.connect_async()).await {
-            Ok(Ok(_)) => {
-                log::info!("Connected to '{WIFI_SSID}'");
-                STA_CONNECTED.store(true, Ordering::Relaxed);
-                if AP_ACTIVE.load(Ordering::Relaxed) {
-                    match controller.set_config(&Config::Station(station.clone())) {
-                        Ok(()) => {
-                            AP_ACTIVE.store(false, Ordering::Relaxed);
-                            log::info!("Access point stopped");
-                        }
-                        Err(e) => log::error!("Stopping the access point failed: {e:?}"),
-                    }
-                }
-                if controller.is_connected() {
-                    wait_for_disconnect(&mut controller).await;
-                }
-                STA_CONNECTED.store(false, Ordering::Relaxed);
-                RSSI.store(0, Ordering::Relaxed);
-                disconnected_since = Instant::now();
-            }
+            Ok(Ok(_)) => log::info!("Connected to '{WIFI_SSID}'"),
             Ok(Err(e)) => {
                 log::warn!("Wi-Fi connection failed: {e:?}");
                 Timer::after(Duration::from_secs(3)).await;
@@ -298,19 +350,26 @@ async fn wifi_task(mut controller: WifiController<'static>, station: Option<Stat
     }
 }
 
-async fn wait_for_disconnect(controller: &mut WifiController<'static>) {
+/// Waits until the station disconnects (returns false) or the button toggles the hotspot
+/// (returns true), updating the signal strength meanwhile.
+async fn wait_while_connected(controller: &mut WifiController<'static>) -> bool {
     loop {
         if let Ok(rssi) = controller.rssi() {
             RSSI.store(rssi, Ordering::Relaxed);
         }
-        let wait = select(
+        let wait = select3(
             controller.wait_for_disconnect_async(),
             Timer::after(Duration::from_secs(5)),
+            TOGGLE_HOTSPOT.wait(),
         )
         .await;
-        if let Either::First(result) = wait {
-            log::warn!("Wi-Fi disconnected: {result:?}");
-            return;
+        match wait {
+            Either3::First(result) => {
+                log::warn!("Wi-Fi disconnected: {result:?}");
+                return false;
+            }
+            Either3::Second(()) => {}
+            Either3::Third(()) => return true,
         }
     }
 }

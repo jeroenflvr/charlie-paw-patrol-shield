@@ -1,7 +1,8 @@
 # charlie-paw-patrol-shield
 
 Firmware for a Paw Patrol sheriff's shield badge: a XIAO ESP32-C6 drives a
-chain of 18 WS2813 LEDs, 6 on each edge of the upside-down triangle shield.
+chain of 17 WS2813 LEDs around the upside-down triangle shield: 5 on the top
+edge and 6 on each side.
 The shield joins your Wi-Fi and serves a control page where each edge (top,
 left, right) gets its own pattern, color, brightness, speed and density. The control page is in
 Dutch (Flemish); the code and documentation are in English. It is bare-metal
@@ -11,20 +12,23 @@ ESP-IDF in the application.
 
 ## Hardware
 
-The chain's data input (DI) is on D2 (GPIO2). It is one strip cut into three
-pieces of 6, joined with wires (5V, GND, DO→DI and BO→BI). Seen from the
+The chain's data input (DI) is on D2 (GPIO2). It is one strip cut into a piece of
+5 and two of 6, joined with wires (5V, GND, DO→DI and BO→BI). Seen from the
 front, the chain runs:
 
 | LEDs  | Edge  | Direction |
 |-------|-------|-----------|
-| 0-5   | Top   | left to right |
-| 6-11  | Right | top to the bottom tip |
-| 12-17 | Left  | bottom tip to the top |
+| 0-4   | Top   | left to right |
+| 5-10  | Right | top to the bottom tip |
+| 11-16 | Left  | bottom tip to the top |
 
-If a piece runs the other way, change the `wiring` table in
-`src/patterns.rs`. Both RMT transmit channels' memory drives the one chain.
-The LEDs run directly off the LiPo; the default current limit is 1000 mA and
-can be changed on the page (18 LEDs at full white draw roughly 900 mA-1 A).
+If a piece runs the other way or has another length, change `TOP_LEDS`,
+`SIDE_LEDS` or the `wiring` table in `src/patterns.rs`. Both RMT transmit
+channels' memory drives the one chain. The LEDs run directly off the LiPo; the default current limit is 1000 mA and
+can be changed on the page (17 LEDs at full white draw roughly 850-950 mA).
+
+A push button between D3 (GPIO21) and GND controls the shield without a phone;
+the internal pull-up is used, so no resistor is needed.
 
 ## Configuration
 
@@ -51,8 +55,9 @@ the access point `PawPatrolShield`; join it and the page opens by itself
 to the access point, the shield retries your Wi-Fi every minute and turns the
 access point off once it is connected.
 
-The page controls the master brightness, the current limit and whether all
-edges act as one 18-LED ring (one set of settings, clockwise animations), or
+The page switches the LEDs on and off and controls the master brightness, the
+current limit and whether all
+edges act as one 17-LED ring (one set of settings, clockwise animations), or
 each edge separately. Per edge: pattern, color, brightness, speed (1/8× to
 8×) and density (the percentage of LEDs lit, evenly spread). Settings are
 saved to flash a few seconds after the last change and restored at power-up.
@@ -71,6 +76,28 @@ orange). Firefighter, police, Xmas, rainbow, fire, Paw team and the pup
 patterns use their own colors; their API names are the lower-case pup names
 (`chase`, `marshall`, ...).
 
+### The button
+
+Each gesture runs an action chosen on the page (card "Knop"): a single,
+double or triple click, or holding for 1, 3 or 6 seconds (decided when you
+release; the LEDs flash white once, twice and three times as each hold time is
+reached). The actions are: nothing, the next or previous pattern in the cycle
+list, LEDs on/off (keeping all settings), the next brightness step (32, 64,
+128, 192, 255), toggling "all edges as one ring", or any specific pattern.
+Patterns chosen with the button show on the whole shield. The page also picks
+which patterns the next/previous actions cycle through.
+
+The defaults: click for the next pattern, double click for the previous one,
+triple click for Chase, hold 1 s for on/off, 3 s for the next brightness step
+and 6 s does nothing. When double and triple clicks do nothing, a single click
+acts immediately instead of waiting 0.4 s for more clicks.
+
+Holding the button for 10 seconds (four white flashes) switches the hotspot on,
+even while the shield is on your Wi-Fi; hold 10 seconds again, or restart, to
+switch it off.
+
+### API
+
 The page uses a small JSON API: `GET /api/state` returns the settings and
 status, `POST /api/state` changes any subset of them, for example:
 
@@ -79,15 +106,20 @@ curl -X POST http://shield.local/api/state \
   -d '{"link":false,"top":{"pattern":"chase"},"left":{"pattern":"police"},"right":{"pattern":"fire","speed":160}}'
 ```
 
-Top-level fields are `brightness` (0-255), `power_limit_ma` (0-3000, 0 is no
-limit), `link` (when true, the `left` settings drive all edges) and
-`top`/`left`/`right` with `pattern`, `brightness`, `r`, `g`, `b`,
-`speed` (0-255, 128 is normal) and `density` (1-100).
+Top-level fields are `on`, `brightness` (0-255), `power_limit_ma` (0-3000, 0
+is no limit), `link` (when true, the `left` settings drive all edges),
+`top`/`left`/`right` with `pattern`, `brightness`, `r`, `g`, `b`, `speed`
+(0-255, 128 is normal) and `density` (1-100), and `button` with `cycle` (a list
+of pattern names) and `single`, `double`, `triple`, `hold1`, `hold3` and
+`hold6`, each `none`, `next`, `previous`, `on_off`, `brightness`, `link` or a
+pattern name. Setting a pattern switches the LEDs on unless the request also
+sends `"on":false`.
 
 The code: `src/patterns.rs` renders the patterns, `src/leds.rs` drives the
 LEDs with the RMT peripheral, `src/http.rs` and `src/index.html` are the web
 server and page, `src/dns.rs` answers mDNS and captive-portal DNS, and
-`src/storage.rs` keeps the settings in the NVS partition.
+`src/storage.rs` keeps the settings in the NVS partition and `src/button.rs`
+handles the button.
 
 ## Prerequisites
 

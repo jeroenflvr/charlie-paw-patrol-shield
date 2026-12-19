@@ -57,6 +57,18 @@
   .hint { color: var(--muted); font-size: .78rem; }
   .switch { display: flex; align-items: center; gap: 10px; margin: 8px 0; cursor: pointer; }
   .switch input { width: 20px; height: 20px; accent-color: var(--gold); }
+  select {
+    font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line);
+    border-radius: 10px; padding: 6px 8px; width: 100%;
+  }
+  .gesture { display: grid; grid-template-columns: 130px 1fr; align-items: center; gap: 10px; margin: 8px 0; }
+  .gesture label { color: var(--muted); font-size: .9rem; }
+  .cycle { display: flex; flex-wrap: wrap; gap: 6px; }
+  .cycle label {
+    display: flex; align-items: center; gap: 4px; font-size: .8rem; padding: 4px 8px;
+    border: 1px solid var(--line); border-radius: 999px; cursor: pointer;
+  }
+  .cycle input { accent-color: var(--gold); }
   .small { font-size: .78rem; padding: 4px 10px; }
   footer { text-align: center; color: var(--muted); font-size: .75rem; margin: 18px 0 8px; }
 </style>
@@ -89,10 +101,20 @@
       <input type="range" id="power" min="0" max="3000" step="50">
       <output id="powerOut"></output>
     </div>
+    <label class="switch"><input type="checkbox" id="on"> Leds aan</label>
     <label class="switch"><input type="checkbox" id="link"> Alle kanten als één ring</label>
   </section>
 
   <div id="strips"></div>
+
+  <section class="card">
+    <h2>🔵 Knop</h2>
+    <div id="gestures"></div>
+    <p class="hint">Houd de knop 10 s ingedrukt om de hotspot aan of uit te zetten. De leds knipperen
+      wit na 1, 3, 6 en 10 s, zodat je weet wanneer je mag loslaten.</p>
+    <h3>Patronen voor volgend/vorig</h3>
+    <div class="cycle" id="cycle"></div>
+  </section>
 
   <footer>Paw Patrol-schild · <span id="host"></span></footer>
 </main>
@@ -178,7 +200,7 @@ const speedText = (v) => {
 
 function merge(target, patch) {
   for (const [k, v] of Object.entries(patch)) {
-    if (v && typeof v === "object") target[k] = merge(target[k] || {}, v);
+    if (v && typeof v === "object" && !Array.isArray(v)) target[k] = merge(target[k] || {}, v);
     else target[k] = v;
   }
   return target;
@@ -216,6 +238,8 @@ function bindRange(input, out, value, fmt, onChange) {
 function render() {
   bindRange($("master"), $("masterOut"), state.brightness, (v) => Math.round(v / 2.55) + "%", (v) => change({ brightness: v }));
   bindRange($("power"), $("powerOut"), state.power_limit_ma, (v) => (v ? v + " mA" : "uit"), (v) => change({ power_limit_ma: v }));
+  $("on").checked = state.on;
+  $("on").onchange = () => change({ on: $("on").checked });
   $("link").checked = state.link;
   $("link").onchange = () => {
     change({ link: $("link").checked });
@@ -228,7 +252,62 @@ function render() {
     ? [["left", "💫 Hele schild"]]
     : [["top", "⬆️ Bovenkant"], ["left", "⬅️ Linkerkant"], ["right", "➡️ Rechterkant"]];
   for (const [key, title] of sides) strips.appendChild(stripCard(key, title));
+  renderButton();
   $("host").textContent = state.hostname + ".local";
+}
+
+const GESTURES = [
+  ["single", "Eén klik"], ["double", "Dubbelklik"], ["triple", "Driedubbele klik"],
+  ["hold1", "1 s ingedrukt"], ["hold3", "3 s ingedrukt"], ["hold6", "6 s ingedrukt"],
+];
+const ACTIONS = [
+  ["none", "Niets"], ["next", "Volgend patroon"], ["previous", "Vorig patroon"],
+  ["on_off", "Leds aan/uit"], ["brightness", "Helderheid (volgende stap)"], ["link", "Eén ring aan/uit"],
+];
+const patternLabel = (name) => {
+  const [icon, label] = PUPS[name] || PATTERNS[name] || ["•", name];
+  return `${icon} ${label}`;
+};
+
+function renderButton() {
+  const gestures = $("gestures");
+  gestures.innerHTML = "";
+  for (const [gesture, label] of GESTURES) {
+    const row = document.createElement("div");
+    row.className = "gesture";
+    const select = document.createElement("select");
+    select.id = "gesture-" + gesture;
+    for (const [value, text] of ACTIONS) select.add(new Option(text, value));
+    for (const [title, filter] of [["Patroon", (n) => !PUPS[n]], ["Pup", (n) => PUPS[n]]]) {
+      const group = document.createElement("optgroup");
+      group.label = title;
+      for (const name of state.patterns.filter(filter)) group.appendChild(new Option(patternLabel(name), name));
+      select.appendChild(group);
+    }
+    select.value = state.button[gesture];
+    select.onchange = () => change({ button: { [gesture]: select.value } });
+    const text = document.createElement("label");
+    text.htmlFor = select.id;
+    text.textContent = label;
+    row.append(text, select);
+    gestures.appendChild(row);
+  }
+
+  const cycle = $("cycle");
+  cycle.innerHTML = "";
+  for (const name of state.patterns) {
+    const label = document.createElement("label");
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = state.button.cycle.includes(name);
+    box.onchange = () => {
+      const enabled = [...cycle.querySelectorAll("input")].filter((b) => b.checked).map((b) => b.dataset.name);
+      change({ button: { cycle: enabled } });
+    };
+    box.dataset.name = name;
+    label.append(box, patternLabel(name));
+    cycle.appendChild(label);
+  }
 }
 
 function stripCard(key, title) {
@@ -266,7 +345,8 @@ function stripCard(key, title) {
     if (pup) b.style.setProperty("--pup", `linear-gradient(135deg, ${pup[2]}55, ${pup[3]}55)`);
     b.classList.toggle("on", s.pattern === name);
     b.onclick = () => {
-      change({ [key]: { pattern: name } });
+      change({ [key]: { pattern: name }, on: true });
+      $("on").checked = true;
       node.querySelectorAll(".patterns button").forEach((x) => x.classList.toggle("on", x === b));
       updateColorHint();
     };
@@ -317,7 +397,7 @@ function updateStatus(s) {
 }
 
 // The settings part of the state, to detect changes made elsewhere.
-const sig = (s) => JSON.stringify([s.brightness, s.power_limit_ma, s.link, s.left, s.right, s.top]);
+const sig = (s) => JSON.stringify([s.on, s.brightness, s.power_limit_ma, s.link, s.left, s.right, s.top, s.button]);
 
 async function poll() {
   try {

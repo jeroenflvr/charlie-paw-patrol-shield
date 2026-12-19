@@ -14,8 +14,8 @@ use embedded_io_async::Write;
 use serde::Deserialize;
 
 use crate::state::{
-    self, AP_ACTIVE, EST_MA, MAX_POWER_LIMIT_MA, Pattern, RSSI, STA_CONNECTED, STA_IP, Settings,
-    StripSettings, ZONE_NAMES, ZONES,
+    self, AP_ACTIVE, Action, EST_MA, GESTURE_NAMES, GESTURES, MAX_POWER_LIMIT_MA, Pattern, RSSI,
+    STA_CONNECTED, STA_IP, Settings, StripSettings, ZONE_NAMES, ZONES,
 };
 
 const INDEX_HTML: &str = include_str!("index.html");
@@ -175,7 +175,21 @@ struct StripPatch<'a> {
 }
 
 #[derive(Deserialize)]
+struct ButtonPatch<'a> {
+    /// Pattern names; replaces the whole cycle list.
+    #[serde(borrow)]
+    cycle: Option<heapless::Vec<&'a str, 32>>,
+    single: Option<&'a str>,
+    double: Option<&'a str>,
+    triple: Option<&'a str>,
+    hold1: Option<&'a str>,
+    hold3: Option<&'a str>,
+    hold6: Option<&'a str>,
+}
+
+#[derive(Deserialize)]
 struct Patch<'a> {
+    on: Option<bool>,
     brightness: Option<u32>,
     power_limit_ma: Option<u32>,
     link: Option<bool>,
@@ -185,6 +199,8 @@ struct Patch<'a> {
     right: Option<StripPatch<'a>>,
     #[serde(borrow)]
     top: Option<StripPatch<'a>>,
+    #[serde(borrow)]
+    button: Option<ButtonPatch<'a>>,
 }
 
 fn apply_patch(body: &[u8]) -> Result<(), &'static str> {
@@ -202,8 +218,40 @@ fn apply_patch(body: &[u8]) -> Result<(), &'static str> {
     for (p, zone) in patterns.iter_mut().zip(zones) {
         *p = pattern(zone)?;
     }
+    let mut cycle = None;
+    let mut actions = [None; GESTURES];
+    if let Some(b) = &patch.button {
+        if let Some(names) = &b.cycle {
+            let mut mask = 0u32;
+            for name in names {
+                mask |= 1 << Pattern::from_name(name).ok_or("Unknown pattern")? as u32;
+            }
+            cycle = Some(mask);
+        }
+        let names = [b.single, b.double, b.triple, b.hold1, b.hold3, b.hold6];
+        for (action, name) in actions.iter_mut().zip(names) {
+            if let Some(name) = name {
+                *action = Some(Action::from_name(name).ok_or("Unknown action")?);
+            }
+        }
+    }
 
     state::update_settings(|s: &mut Settings| {
+        // Choosing a pattern switches the LEDs on, unless the request says otherwise.
+        if let Some(v) = patch
+            .on
+            .or(patterns.iter().any(Option::is_some).then_some(true))
+        {
+            s.on = v;
+        }
+        if let Some(mask) = cycle {
+            s.button.cycle = mask;
+        }
+        for (current, new) in s.button.actions.iter_mut().zip(actions) {
+            if let Some(action) = new {
+                *current = action;
+            }
+        }
         if let Some(v) = patch.brightness {
             s.brightness = byte(v);
         }
@@ -246,13 +294,13 @@ fn byte(v: u32) -> u8 {
     v.min(255) as u8
 }
 
-fn state_json(hostname: &str) -> heapless::String<1536> {
+fn state_json(hostname: &str) -> heapless::String<2048> {
     let s = state::settings();
     let mut out = heapless::String::new();
     let _ = write!(
         out,
-        "{{\"brightness\":{},\"power_limit_ma\":{},\"link\":{}",
-        s.brightness, s.power_limit_ma, s.link
+        "{{\"on\":{},\"brightness\":{},\"power_limit_ma\":{},\"link\":{}",
+        s.on, s.brightness, s.power_limit_ma, s.link
     );
     for (name, strip) in ZONE_NAMES.iter().zip(&s.zones) {
         let _ = write!(
@@ -268,6 +316,19 @@ fn state_json(hostname: &str) -> heapless::String<1536> {
             strip.density
         );
     }
+    let _ = out.push_str(",\"button\":{\"cycle\":[");
+    let enabled = Pattern::ALL
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| s.button.cycle & (1 << i) != 0);
+    for (n, (_, p)) in enabled.enumerate() {
+        let _ = write!(out, "{}\"{}\"", if n > 0 { "," } else { "" }, p.name());
+    }
+    let _ = out.push(']');
+    for (name, action) in GESTURE_NAMES.iter().zip(&s.button.actions) {
+        let _ = write!(out, ",\"{name}\":\"{}\"", action.name());
+    }
+    let _ = out.push('}');
     let ip = Ipv4Addr::from_bits(STA_IP.load(Ordering::Relaxed));
     let _ = write!(
         out,
