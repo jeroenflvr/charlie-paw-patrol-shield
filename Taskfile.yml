@@ -1,0 +1,81 @@
+version: '3'
+
+# Local defaults written by `task init` (ignored by git).
+dotenv: ['.env']
+
+vars:
+  APP: xiao-starter
+  PYTHON: '{{if eq OS "windows"}}python{{else}}python3{{end}}'
+  BOARD: '{{.BOARD | default "esp32c6"}}'
+  PORT: '{{.PORT | default ""}}'
+  PROFILE: release
+  TARGET_DIR: target/{{.BOARD}}
+  ELF: '{{.TARGET_DIR}}/riscv32imac-unknown-none-elf/{{.PROFILE}}/{{.APP}}'
+  CARGO_ARGS: --release --features {{.BOARD}} --target-dir {{.TARGET_DIR}}
+  PORT_ARG: '{{if .PORT}}--port "{{.PORT}}"{{end}}'
+
+tasks:
+  default:
+    desc: List available tasks
+    cmds:
+      - task --list
+
+  board:
+    internal: true
+    preconditions:
+      - sh: '[ "{{.BOARD}}" = esp32c5 ] || [ "{{.BOARD}}" = esp32c6 ]'
+        msg: "Unsupported BOARD '{{.BOARD}}'; choose esp32c5 or esp32c6"
+
+  init:
+    desc: Rename a project created from this template (optional NAME, default is the folder name) and save BOARD/PORT to .env
+    cmds:
+      - '{{.PYTHON}} scripts/init.py --board "{{.BOARD}}" --port "{{.PORT}}"{{if .NAME}} --name "{{.NAME}}"{{end}}'
+
+  setup:
+    desc: Add the RISC-V target to the active Rust toolchain and install espflash
+    cmds:
+      - rustup target add riscv32imac-unknown-none-elf
+      - cargo install espflash --locked
+
+  build:
+    desc: Build firmware (BOARD=esp32c5 or esp32c6)
+    deps: [board]
+    cmds:
+      - cargo build {{.CARGO_ARGS}}
+
+  flash:
+    desc: Build and flash firmware (optional PORT)
+    deps: [build]
+    cmds:
+      - espflash flash --chip {{.BOARD}} {{.PORT_ARG}} {{.ELF}}
+
+  monitor:
+    desc: Open the serial monitor (optional PORT)
+    deps: [build]
+    cmds:
+      # The ELF lets espflash decode panic backtraces.
+      - espflash monitor --chip {{.BOARD}} {{.PORT_ARG}} --elf {{.ELF}}
+
+  flash:monitor:
+    desc: Build, flash and open the serial monitor
+    deps: [build]
+    cmds:
+      - espflash flash --chip {{.BOARD}} {{.PORT_ARG}} --monitor {{.ELF}}
+
+  test:
+    desc: Test the init script
+    cmds:
+      - '{{.PYTHON}} -m unittest discover -s tests'
+
+  check:
+    desc: Check formatting and run clippy for both boards
+    cmds:
+      - cargo fmt --check
+      - for: [esp32c5, esp32c6]
+        cmd: cargo clippy --release --features {{.ITEM}} --target-dir target/{{.ITEM}} -- -D warnings
+
+  clean:
+    desc: Clean the selected board's build outputs
+    deps: [board]
+    cmds:
+      - cargo clean --target-dir {{.TARGET_DIR}}

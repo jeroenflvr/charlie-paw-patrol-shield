@@ -1,0 +1,4 @@
+[build]
+target = "riscv32imac-unknown-none-elf"
+# Required for backtraces from esp-backtrace.
+rustflags = ["-C", "force-frame-pointers"]
