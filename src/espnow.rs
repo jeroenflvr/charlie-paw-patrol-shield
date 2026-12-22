@@ -1,9 +1,10 @@
 //! Receives encrypted messages over ESP-NOW while the hotspot runs.
 //!
-//! A message is either the JSON body of `POST /api/state`, or `{"get":"button"}`, which the
+//! A message is either the JSON body of `POST /api/state`, `{"get":"button"}`, which the
 //! shield answers with a broadcast of its button actions:
 //! `{"to":"<requester MAC, 12 hex digits>","reply_to":<counter of the request>,"single":"next",
-//! ...,"hold6":"none"}`. Frames are sealed as described in `espnow_frame.rs`; replies use a
+//! ...,"hold6":"none"}`, or `{"get":"state"}`, answered with the settings as saved to flash
+//! (`Settings::encode`) in hex: `{"to":"...","reply_to":...,"state":"5041573480..."}`. Frames are sealed as described in `espnow_frame.rs`; replies use a
 //! random counter, as the shield cannot keep one across restarts, and `to` and `reply_to` tell
 //! the requester that the reply is fresh and meant for it.
 
@@ -84,7 +85,25 @@ pub async fn run(mut esp_now: EspNow) -> ! {
         match get {
             Some("button") => {
                 log::info!("ESP-NOW: {} asked for the button actions", Mac(&src));
-                reply(&mut esp_now, &cipher, &src, counter).await;
+                let actions = state::settings().button.actions;
+                reply(&mut esp_now, &cipher, &src, counter, |json| {
+                    for (name, action) in GESTURE_NAMES.iter().zip(actions) {
+                        let _ = write!(json, ",\"{name}\":\"{}\"", action.name());
+                    }
+                })
+                .await;
+            }
+            Some("state") => {
+                log::info!("ESP-NOW: {} asked for the state", Mac(&src));
+                let encoded = state::settings().encode();
+                reply(&mut esp_now, &cipher, &src, counter, |json| {
+                    let _ = write!(json, ",\"state\":\"");
+                    for b in encoded {
+                        let _ = write!(json, "{b:02x}");
+                    }
+                    let _ = json.push('"');
+                })
+                .await;
             }
             Some(_) => log::warn!("ESP-NOW: unknown request from {}", Mac(&src)),
             None => match http::apply_patch(message) {
@@ -95,17 +114,21 @@ pub async fn run(mut esp_now: EspNow) -> ! {
     }
 }
 
-async fn reply(esp_now: &mut EspNow, cipher: &Cipher, to: &[u8; 6], request: u64) {
-    let actions = state::settings().button.actions;
+/// Broadcasts a reply to `request`; `fields` adds the fields after `to` and `reply_to`.
+async fn reply(
+    esp_now: &mut EspNow,
+    cipher: &Cipher,
+    to: &[u8; 6],
+    request: u64,
+    fields: impl FnOnce(&mut heapless::String<MAX_MESSAGE>),
+) {
     let mut json = heapless::String::<MAX_MESSAGE>::new();
     let _ = write!(json, "{{\"to\":\"");
     for b in to {
         let _ = write!(json, "{b:02x}");
     }
     let _ = write!(json, "\",\"reply_to\":{request}");
-    for (name, action) in GESTURE_NAMES.iter().zip(actions) {
-        let _ = write!(json, ",\"{name}\":\"{}\"", action.name());
-    }
+    fields(&mut json);
     if json.push('}').is_err() {
         log::error!("ESP-NOW: the reply does not fit in a frame");
         return;

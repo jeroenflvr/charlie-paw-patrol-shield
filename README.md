@@ -102,7 +102,7 @@ beacon), police (left half red, right half blue strobes), down to up, Xmas (red,
 and gold circling with sparkles), rainbow, breathe, twinkle, comet, fire,
 heartbeat, Paw team (the pups' colors wiping down the shield) and scanner.
 Each pup also has a pattern in their two uniform colors: Chase (blue/yellow
-police strobes), Marshall (red/yellow blaze), Skye (pink jet with a purple
+police strobes), Marshall (red filling from the bottom to the top), Skye (pink jet with a purple
 trail), Rubble (yellow construction lights over blue), Rocky (spinning green
 recycling arrows), Zuma (rising water with an orange buoy), Everest (snow over
 teal and purple), Tracker (jungle with fireflies), Rex (orange dinosaur
@@ -178,15 +178,19 @@ replayed once per sender until that sender sends a new message.
 
 A sender can also send `{"get":"button"}`; the shield then broadcasts
 `{"to":"<sender MAC, 12 hex digits>","reply_to":<counter of the request>,"single":"next",...,"hold6":"none"}`
-with its button actions. Replies are sealed the same way with the shield's MAC
+with its button actions, and to `{"get":"state"}` it broadcasts
+`{"to":"...","reply_to":...,"state":"<hex>"}` with its settings as they are
+saved to flash (`Settings::encode` in `src/state.rs`). Replies are sealed the same way with the shield's MAC
 and a random counter; `to` and `reply_to` show the sender that the reply is
 fresh and meant for it.
 
 ### Button remote
 
 `remote/` is the firmware for a battery remote: a XIAO ESP32-C6 on a LiPo
-with a push button between D2 (GPIO2) and GND (internal pull-up, onboard
-antenna). It recognizes the same gestures as the shield's button (the code in
+with a push button between D2 (GPIO2) and GND (internal pull-up), an
+external U.FL antenna (selected with GPIO14 high, like the shield) and two
+WS2813 LEDs whose data input (DI) is on D3 (GPIO21); their BI goes to GND and they run off 3V3 (or the battery), as VBUS is dead on
+battery. It recognizes the same gestures as the shield's button (the code in
 `src/gestures.rs` is shared) and sends the action the shield has configured for
 each one, so next, previous, on/off, brightness, link and patterns behave
 exactly like the shield's own button. Hold times count from when the remote
@@ -195,10 +199,16 @@ wakes, so they feel slightly longer.
 At power-on the remote asks the shield for its actions (`{"get":"button"}`)
 and stores them, with the shield's MAC address, in its NVS partition; until it
 has them it uses the shield's defaults. Hold 10 seconds to fetch them again
-after changing them on the page. The shield must be in hotspot mode. The board
-LED flashes once, twice or three times as the hold times are reached (four
-times at 10 seconds), once when the shield acknowledged a command, twice when
-the actions were fetched, and stays lit for a second when that failed.
+after changing them on the page. The shield must be in hotspot mode.
+
+After each command (and after fetching the actions) the remote asks the shield
+for its settings (`{"get":"state"}`) and plays the same pattern on its two LEDs
+until it sleeps, rendered with the shield's `src/patterns.rs`: the first LED
+shows the shield's left half, the second its right half. The LEDs also flash
+white once, twice or three times as the hold times are reached (four times at
+10 seconds), green once when a command arrived but the settings did not and
+twice when the actions were fetched, and stay red for a second when that
+failed. They are kept dim so that the 3V3 regulator can feed them.
 
 Five seconds after the last use, the remote goes into deep sleep until the
 button is pressed again. If it keeps waking on its own, add an external

@@ -91,6 +91,12 @@ impl Led {
     }
 }
 
+/// Horizontal position of the LED at `id` in chain order, from -1 (left) to 1 (right).
+#[allow(dead_code)] // Used by the remote.
+pub fn x(id: usize) -> f32 {
+    Led::new(id, false).x
+}
+
 /// Renders a frame at `now_ms` and returns the estimated current in mA.
 pub fn render(settings: &Settings, now_ms: u64, frame: &mut Frame) -> u32 {
     if !settings.on {
@@ -151,16 +157,7 @@ fn pattern_color(s: &StripSettings, led: Led, t: f32) -> [f32; 3] {
         Pattern::Solid => color,
         Pattern::Firefighter => firefighter(led, t),
         Pattern::Police => police(led, t),
-        Pattern::DownToUp => {
-            let c = frac(t / 2.0);
-            let level = if c < 0.6 {
-                c / 0.6 * (ROWS as f32 + 0.5)
-            } else {
-                ROWS as f32 + 1.0
-            };
-            let fade = if c > 0.8 { 1.0 - (c - 0.8) / 0.2 } else { 1.0 };
-            scale(color, clamp01(level - height) * fade)
-        }
+        Pattern::DownToUp => down_to_up(color, height, t),
         Pattern::Xmas => xmas(led, t),
         Pattern::Rainbow => hsv(led.j as f32 / led.n as f32 + t * 0.2, 1.0),
         Pattern::Breathe => scale(color, 0.06 + 0.94 * wave(t / 4.0)),
@@ -194,7 +191,7 @@ fn pattern_color(s: &StripSettings, led: Led, t: f32) -> [f32; 3] {
             scale(color, v * v)
         }
         Pattern::Chase => pup_chase(led, t),
-        Pattern::Marshall => pup_marshall(led, t),
+        Pattern::Marshall => down_to_up(MARSHALL, height, t),
         Pattern::Skye => pup_skye(led, t),
         Pattern::Rubble => pup_rubble(led, t),
         Pattern::Rocky => pup_rocky(led, t),
@@ -205,6 +202,18 @@ fn pattern_color(s: &StripSettings, led: Led, t: f32) -> [f32; 3] {
         Pattern::Liberty => pup_liberty(led, t),
         Pattern::Ryder => pup_ryder(led, t),
     }
+}
+
+/// Fills the shield from the bottom to the top, holds, then fades out.
+fn down_to_up(color: [f32; 3], height: f32, t: f32) -> [f32; 3] {
+    let c = frac(t / 2.0);
+    let level = if c < 0.6 {
+        c / 0.6 * (ROWS as f32 + 0.5)
+    } else {
+        ROWS as f32 + 1.0
+    };
+    let fade = if c > 0.8 { 1.0 - (c - 0.8) / 0.2 } else { 1.0 };
+    scale(color, clamp01(level - height) * fade)
 }
 
 /// Red and white strobes, then a rotating red beacon.
@@ -290,7 +299,8 @@ fn paw_team(led: Led, t: f32) -> [f32; 3] {
 
 // The pups' two-tone uniform colors.
 const CHASE: [[f32; 3]; 2] = [[0.0, 0.2, 1.0], [1.0, 0.75, 0.0]];
-const MARSHALL: [[f32; 3]; 2] = [[1.0, 0.02, 0.0], [1.0, 0.6, 0.0]];
+/// Marshall fills the shield from the bottom to the top in red.
+const MARSHALL: [f32; 3] = [1.0, 0.02, 0.0];
 const SKYE: [[f32; 3]; 2] = [[1.0, 0.15, 0.45], [0.5, 0.0, 1.0]];
 const RUBBLE: [[f32; 3]; 2] = [[1.0, 0.75, 0.0], [0.0, 0.35, 1.0]];
 const ROCKY: [[f32; 3]; 2] = [[0.1, 0.8, 0.0], [1.0, 0.35, 0.0]];
@@ -317,17 +327,6 @@ fn pup_chase(led: Led, t: f32) -> [f32; 3] {
     } else {
         CHASE[1]
     }
-}
-
-/// A red blaze flickering into yellow, hotter at the bottom.
-fn pup_marshall(led: Led, t: f32) -> [f32; 3] {
-    let n = noise(led.id * 13, t * 8.0);
-    let bottom = (led.row + 1) as f32 / ROWS as f32;
-    let heat = clamp01(0.2 + 0.6 * n + 0.3 * bottom);
-    scale(
-        mix(MARSHALL[0], MARSHALL[1], heat * heat),
-        0.25 + 0.75 * heat,
-    )
 }
 
 /// A pink jet swooshing around with a purple vapor trail.
